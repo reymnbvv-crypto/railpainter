@@ -33,6 +33,7 @@ import {
   type LineSnapResult,
   type StationSpanHit,
 } from '../utils/stationGeometry';
+import { LabelsLayer, type LabelEntityKind } from './LabelsLayer';
 import { LinesLayer } from './LinesLayer';
 import { StationsLayer, StationSymbol } from './StationsLayer';
 import { TransferFramesLayer } from './TransferFramesLayer';
@@ -80,6 +81,16 @@ type DragSession =
       kind: 'group';
       groupId: string;
       startGrid: GridPoint;
+      baseProject: ProjectData;
+      moved: boolean;
+    }
+  | {
+      kind: 'label';
+      targetKind: LabelEntityKind;
+      entityId: string;
+      startWorld: GridPoint;
+      origOffsetX: number;
+      origOffsetY: number;
       baseProject: ProjectData;
       moved: boolean;
     };
@@ -562,6 +573,86 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     [spacePressed, activeTool, deleteTransferFrame, setSelection]
   );
 
+  // 站名標籤直接拖曳微調偏移處理（選取模式下按住任意站名即可自由微調 offsetX / offsetY）
+  const handleLabelPointerDown = useCallback(
+    (
+      kind: LabelEntityKind,
+      entityId: string,
+      e: React.PointerEvent<SVGGElement>
+    ) => {
+      if (spacePressed || e.button !== 0 || activeTool !== 'select') return;
+      e.stopPropagation();
+
+      const coords = getGridCoordsFromClient(e.clientX, e.clientY);
+      if (!coords) return;
+
+      let origOffsetX = 0;
+      let origOffsetY = 0;
+
+      if (kind === 'station') {
+        const st = stations[entityId];
+        if (!st) return;
+        origOffsetX = st.label.offsetX;
+        origOffsetY = st.label.offsetY;
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [entityId],
+          groupIds: [],
+          transferFrameIds: [],
+        });
+      } else if (kind === 'group') {
+        const grp = stationGroups[entityId];
+        if (!grp) return;
+        origOffsetX = grp.label.offsetX;
+        origOffsetY = grp.label.offsetY;
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [entityId],
+          transferFrameIds: [],
+        });
+      } else {
+        const tf = transferFrames[entityId];
+        if (!tf || !tf.label) return;
+        origOffsetX = tf.label.offsetX;
+        origOffsetY = tf.label.offsetY;
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [],
+          transferFrameIds: [entityId],
+        });
+      }
+
+      dragSessionRef.current = {
+        kind: 'label',
+        targetKind: kind,
+        entityId,
+        startWorld: {
+          x: coords.raw.x * GRID_UNIT,
+          y: coords.raw.y * GRID_UNIT,
+        },
+        origOffsetX,
+        origOffsetY,
+        baseProject: state.project,
+        moved: false,
+      };
+    },
+    [
+      spacePressed,
+      activeTool,
+      getGridCoordsFromClient,
+      stations,
+      stationGroups,
+      transferFrames,
+      setSelection,
+      state.project,
+    ]
+  );
+
   // 路徑點選／拖曳處理
   const handlePathPointerDown = useCallback(
     (pathId: string, lineId: string, e: React.PointerEvent<SVGPathElement>) => {
@@ -866,6 +957,70 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             dy
           );
           setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'label') {
+        // 拖曳微調站名偏移（不強制吸附格線，支援 1px 精準避讓，放開寫入單步原子 Undo）
+        const dxPx = Math.round(coords.raw.x * GRID_UNIT - session.startWorld.x);
+        const dyPx = Math.round(coords.raw.y * GRID_UNIT - session.startWorld.y);
+        const nextOffsetX = session.origOffsetX + dxPx;
+        const nextOffsetY = session.origOffsetY + dyPx;
+        if (dxPx !== 0 || dyPx !== 0) {
+          session.moved = true;
+          if (session.targetKind === 'station') {
+            const orig = session.baseProject.stations[session.entityId];
+            if (orig) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                stations: {
+                  ...session.baseProject.stations,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          } else if (session.targetKind === 'group') {
+            const orig = session.baseProject.stationGroups[session.entityId];
+            if (orig) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                stationGroups: {
+                  ...session.baseProject.stationGroups,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          } else {
+            const orig = session.baseProject.transferFrames[session.entityId];
+            if (orig?.label) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                transferFrames: {
+                  ...session.baseProject.transferFrames,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label!,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          }
         }
       }
       return;
@@ -1400,10 +1555,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           <StationsLayer
             stations={stations}
             stationGroups={stationGroups}
-            transferFrames={transferFrames}
             paths={paths}
             lines={lines}
-            settings={settings}
             selectedStationIds={selection.stationIds}
             selectedGroupIds={selection.groupIds}
             selectionHighlightKind={
@@ -1424,7 +1577,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             }
           />
 
-          {/* 第 5 層：轉乘框外框、選取高亮與共名站名預覽層 */}
+          {/* 第 5 層：轉乘框外框與選取高亮層 */}
           <TransferFramesLayer
             layer="fg"
             transferFrames={transferFrames}
@@ -1442,8 +1595,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             }
           />
 
-          {/* 第 6 層：站名與徽章層（階段 6 升級獨立排版） */}
-          <g id="layer-labels" />
+          {/* 第 6 層：獨立站名、雙語副名、路線編號徽章與附屬圖示層 */}
+          <LabelsLayer
+            stations={stations}
+            stationGroups={stationGroups}
+            transferFrames={transferFrames}
+            paths={paths}
+            lines={lines}
+            settings={settings}
+            isSelectTool={activeTool === 'select'}
+            selectedStationIds={selection.stationIds}
+            selectedGroupIds={selection.groupIds}
+            selectedFrameIds={selection.transferFrameIds}
+            onLabelPointerDown={handleLabelPointerDown}
+          />
 
           {/* 第 7 層：編輯互動覆蓋層 */}
           <g id="layer-overlay">

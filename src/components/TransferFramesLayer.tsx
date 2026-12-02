@@ -9,7 +9,6 @@ import { GRID_UNIT } from '../utils/grid';
 import {
   buildMinimumSpanningTreeEdges,
   computeTransferFrameWorldBounds,
-  getBoxAnchorLabelLayout,
   getTransferFrameTargetsData,
 } from '../utils/groupGeometry';
 
@@ -213,7 +212,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
           );
         }
 
-        // 3) 前層（#layer-transfer-fg）：外框線條、選取高亮與共名轉乘框站名預覽
+        // 3) 前層（#layer-transfer-fg）：外框線條與選取高亮（共名站名由第 6 層 LabelsLayer 統一繪製）
         const isBoxStyle =
           frame.frameType === 'box-solid' ||
           frame.frameType === 'box-dashed' ||
@@ -221,11 +220,6 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
         const isConnectorStyle =
           frame.frameType === 'connector-tube' ||
           frame.frameType === 'connector-dashed';
-
-        const sharedLabelLayout =
-          frame.sharedLabel && frame.label?.visible && frame.label.name
-            ? getBoxAnchorLabelLayout(box, frame.label.anchor, 9)
-            : null;
 
         const centers = isConnectorStyle ? targets.map((t) => t.center) : [];
         const edges = isConnectorStyle
@@ -336,30 +330,6 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                   opacity={0.85}
                 />
               </g>
-            )}
-
-            {/* 共名模式統一站名暫時預覽（階段 6 移交 LabelsLayer） */}
-            {sharedLabelLayout && frame.label && (
-              <text
-                x={sharedLabelLayout.x + frame.label.offsetX}
-                y={sharedLabelLayout.y + frame.label.offsetY}
-                textAnchor={sharedLabelLayout.textAnchor}
-                dominantBaseline={sharedLabelLayout.baseline}
-                fontSize={frame.label.fontSize}
-                fontWeight={frame.label.bold ? 700 : 600}
-                fontFamily="Noto Sans TC, Inter, sans-serif"
-                fill="#0F172A"
-                stroke={
-                  frame.label.haloEnabled ? settings.backgroundColor : 'none'
-                }
-                strokeWidth={
-                  frame.label.haloEnabled ? frame.label.haloWidth : 0
-                }
-                strokeLinejoin="round"
-                style={{ paintOrder: 'stroke fill', pointerEvents: 'none' }}
-              >
-                {frame.label.name}
-              </text>
             )}
           </g>
         );

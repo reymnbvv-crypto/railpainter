@@ -278,7 +278,7 @@ export function createShowcasePaths(): ProjectData['paths'] {
   };
 }
 
-/** 建立示範車站（完整展示 1×1 多樣式、共點轉乘、雙連合併站與轉乘框範例） */
+/** 建立示範車站（完整展示 1×1 多樣式、共點轉乘、雙連合併站、轉乘框、雙語站名與純向量附屬圖示） */
 export function createShowcaseStations(): ProjectData['stations'] {
   return {
     st_bl_west: {
@@ -289,7 +289,12 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'BL07',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('板橋'), anchor: 'S' },
+      label: {
+        ...createDefaultLabel('板橋'),
+        subName: 'Banqiao',
+        icons: ['hsr', 'rail'],
+        anchor: 'S',
+      },
     },
     st_hub_orange: {
       id: 'st_hub_orange',
@@ -299,7 +304,7 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'O12',
       role: 'normal',
       groupId: 'grp_taipei_hub',
-      label: { ...createDefaultLabel('台北車站'), anchor: 'NW' },
+      label: { ...createDefaultLabel('台北車站'), subName: 'Taipei Main Station', anchor: 'NW' },
     },
     st_hub_center: {
       id: 'st_hub_center',
@@ -309,7 +314,7 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'BL12',
       role: 'terminus',
       groupId: 'grp_taipei_hub',
-      label: { ...createDefaultLabel('台北車站'), anchor: 'SE' },
+      label: { ...createDefaultLabel('台北車站'), subName: 'Taipei Main Station', anchor: 'SE' },
     },
     st_tra_taipei: {
       id: 'st_tra_taipei',
@@ -319,7 +324,12 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'TRA',
       role: 'express',
       groupId: null,
-      label: { ...createDefaultLabel('台鐵台北'), anchor: 'SE' },
+      label: {
+        ...createDefaultLabel('台鐵台北'),
+        subName: 'TRA Taipei',
+        icons: ['rail'],
+        anchor: 'SE',
+      },
     },
     st_bl_east: {
       id: 'st_bl_east',
@@ -329,7 +339,11 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'BL18',
       role: 'terminus',
       groupId: null,
-      label: { ...createDefaultLabel('市政府'), anchor: 'N' },
+      label: {
+        ...createDefaultLabel('市政府'),
+        subName: 'Taipei City Hall',
+        anchor: 'N',
+      },
     },
     st_o_daqi: {
       id: 'st_o_daqi',
@@ -339,7 +353,11 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'O14',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('大橋頭'), anchor: 'N' },
+      label: {
+        ...createDefaultLabel('大橋頭'),
+        subName: 'Daqiaotou',
+        anchor: 'N',
+      },
     },
     st_o_luzhou: {
       id: 'st_o_luzhou',
@@ -349,7 +367,11 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'O54',
       role: 'terminus',
       groupId: null,
-      label: { ...createDefaultLabel('蘆洲'), anchor: 'N' },
+      label: {
+        ...createDefaultLabel('蘆洲'),
+        subName: 'Luzhou',
+        anchor: 'N',
+      },
     },
     st_o_huilong: {
       id: 'st_o_huilong',
@@ -359,7 +381,11 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'O21',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('迴龍'), anchor: 'NW' },
+      label: {
+        ...createDefaultLabel('迴龍'),
+        subName: 'Huilong',
+        anchor: 'NW',
+      },
     },
     st_g_north: {
       id: 'st_g_north',
@@ -369,7 +395,11 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'G15',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('松江南京'), anchor: 'E' },
+      label: {
+        ...createDefaultLabel('松江南京'),
+        subName: 'Songjiang Nanjing',
+        anchor: 'E',
+      },
     },
     st_tra_mid: {
       id: 'st_tra_mid',
@@ -379,7 +409,12 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'TRA',
       role: 'express',
       groupId: null,
-      label: { ...createDefaultLabel('萬華車站'), anchor: 'S' },
+      label: {
+        ...createDefaultLabel('萬華車站'),
+        subName: 'Wanhua',
+        icons: ['rail'],
+        anchor: 'S',
+      },
     },
     st_tra_north: {
       id: 'st_tra_north',
@@ -389,7 +424,12 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'TR2',
       role: 'express',
       groupId: null,
-      label: { ...createDefaultLabel('松山車站'), anchor: 'E' },
+      label: {
+        ...createDefaultLabel('松山車站'),
+        subName: 'Songshan',
+        icons: ['rail'],
+        anchor: 'E',
+      },
     },
     st_lrt_south: {
       id: 'st_lrt_south',
@@ -399,7 +439,12 @@ export function createShowcaseStations(): ProjectData['stations'] {
       badgeCode: 'V01',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('紅樹林'), anchor: 'E' },
+      label: {
+        ...createDefaultLabel('紅樹林'),
+        subName: 'Hongshulin',
+        icons: ['ferry'],
+        anchor: 'E',
+      },
     },
   };
 }
@@ -414,7 +459,13 @@ export function createShowcaseStationGroups(): ProjectData['stationGroups'] {
       innerStyle: 'show-badges',
       borderColor: '#0F172A',
       fillColor: '#FFFFFF',
-      label: { ...createDefaultLabel('台北車站'), anchor: 'NW', bold: true },
+      label: {
+        ...createDefaultLabel('台北車站'),
+        subName: 'Taipei Main Station',
+        icons: ['hsr', 'airport'],
+        anchor: 'NW',
+        bold: true,
+      },
     },
   };
 }
@@ -430,10 +481,111 @@ export function createShowcaseTransferFrames(): ProjectData['transferFrames'] {
       strokeColor: '#334155',
       fillColor: '#0E62C6',
       sharedLabel: false,
-      label: { ...createDefaultLabel('台北車站轉乘區'), anchor: 'NW', bold: true },
+      label: {
+        ...createDefaultLabel('台北車站轉乘區'),
+        subName: 'Taipei Main Station Hub',
+        icons: ['hsr', 'rail', 'airport'],
+        anchor: 'NW',
+        bold: true,
+      },
     },
   };
 }
+
+export interface MapThemePresetSpec {
+  id: ProjectData['settings']['themePreset'];
+  name: string;
+  subtitle: string;
+  backgroundColor: string;
+  cornerRadius: number;
+  showSubNames: boolean;
+  defaultStationStyle: ProjectData['stations'][string]['style'];
+  groupInnerStyle: ProjectData['stationGroups'][string]['innerStyle'];
+  groupBorderColor: string;
+  showLineBadges: boolean;
+  stationBold: boolean;
+  groupBold: boolean;
+  stationFontSize: number;
+  groupFontSize: number;
+  haloWidth: number;
+  previewAccent: string;
+}
+
+/** 四套一鍵公共軌道交通風格預設集（保留路線結構與色系，統一視覺語言） */
+export const MAP_THEME_PRESETS: MapThemePresetSpec[] = [
+  {
+    id: 'taipei',
+    name: '台北捷運風',
+    subtitle: '線色環站點 · 編號徽章與雙語',
+    backgroundColor: '#FAFBFD',
+    cornerRadius: 0.75,
+    showSubNames: true,
+    defaultStationStyle: 'circle-line',
+    groupInnerStyle: 'show-badges',
+    groupBorderColor: '#0F172A',
+    showLineBadges: true,
+    stationBold: true,
+    groupBold: true,
+    stationFontSize: 13,
+    groupFontSize: 13.5,
+    haloWidth: 3.5,
+    previewAccent: '#0070BD',
+  },
+  {
+    id: 'tokyo',
+    name: '東京鐵道／JR 風',
+    subtitle: '純白底 · 黑框站點與俐落色點',
+    backgroundColor: '#FFFFFF',
+    cornerRadius: 0.55,
+    showSubNames: true,
+    defaultStationStyle: 'circle-black',
+    groupInnerStyle: 'show-dots',
+    groupBorderColor: '#0F172A',
+    showLineBadges: true,
+    stationBold: false,
+    groupBold: true,
+    stationFontSize: 12,
+    groupFontSize: 12.5,
+    haloWidth: 3.2,
+    previewAccent: '#1F2937',
+  },
+  {
+    id: 'mtr',
+    name: '港鐵膠囊風',
+    subtitle: '暖白紙底 · 純白大膠囊與粗站名',
+    backgroundColor: '#F9F8F4',
+    cornerRadius: 0.85,
+    showSubNames: true,
+    defaultStationStyle: 'circle-black',
+    groupInnerStyle: 'clean-white',
+    groupBorderColor: '#111827',
+    showLineBadges: false,
+    stationBold: true,
+    groupBold: true,
+    stationFontSize: 13.5,
+    groupFontSize: 14,
+    haloWidth: 3.8,
+    previewAccent: '#B91C1C',
+  },
+  {
+    id: 'minimal',
+    name: '極簡現代風',
+    subtitle: '冷灰底 · 大圓角實心站點無徽章',
+    backgroundColor: '#F4F6F9',
+    cornerRadius: 1.0,
+    showSubNames: false,
+    defaultStationStyle: 'solid',
+    groupInnerStyle: 'show-dots',
+    groupBorderColor: '#334155',
+    showLineBadges: false,
+    stationBold: false,
+    groupBold: true,
+    stationFontSize: 12.5,
+    groupFontSize: 13,
+    haloWidth: 3.0,
+    previewAccent: '#475569',
+  },
+];
 
 /** 建立全新專案初始資料（內附多樣式示範線網、合併車站與轉乘框，可隨時一鍵清空） */
 export function createInitialProject(): ProjectData {

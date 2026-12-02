@@ -1,20 +1,15 @@
 import React from 'react';
 import type {
-  LabelAnchor,
-  MapSettings,
   RailLine,
   RailPath,
   Station,
   StationGroup,
-  TransferFrame,
 } from '../types/map';
 import { GRID_UNIT } from '../utils/grid';
 import {
   buildUnionOutlineEdges,
   computePillGeometry,
-  getBoxAnchorLabelLayout,
   getContrastTextColor,
-  getHiddenLabelIdsByFrames,
   getPointsBounds,
   getStationGroupMembers,
   GROUP_BORDER_WIDTH,
@@ -27,10 +22,8 @@ import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
 interface StationsLayerProps {
   stations: Record<string, Station>;
   stationGroups: Record<string, StationGroup>;
-  transferFrames: Record<string, TransferFrame>;
   paths: Record<string, RailPath>;
   lines: Record<string, RailLine>;
-  settings: MapSettings;
   selectedStationIds: string[];
   selectedGroupIds: string[];
   /** 多選候選高亮風格：預設選取藍、合併藍綠、轉乘紫 */
@@ -46,30 +39,6 @@ interface StationsLayerProps {
     e: React.PointerEvent<SVGGElement>
   ) => void;
   onStationHover?: (stationId: string | null) => void;
-}
-
-/** 依 8 方位計算基本預覽站名位置與對齊方式（階段 6 將擴充直排／斜排／雙語徽章） */
-function getSimpleLabelLayout(anchor: LabelAnchor, radius: number) {
-  const gap = radius + 6;
-  const diag = gap * 0.82;
-  switch (anchor) {
-    case 'N':
-      return { dx: 0, dy: -gap, textAnchor: 'middle' as const, baseline: 'auto' as const };
-    case 'S':
-      return { dx: 0, dy: gap + 11, textAnchor: 'middle' as const, baseline: 'auto' as const };
-    case 'E':
-      return { dx: gap, dy: 4, textAnchor: 'start' as const, baseline: 'auto' as const };
-    case 'W':
-      return { dx: -gap, dy: 4, textAnchor: 'end' as const, baseline: 'auto' as const };
-    case 'NE':
-      return { dx: diag, dy: -diag, textAnchor: 'start' as const, baseline: 'auto' as const };
-    case 'NW':
-      return { dx: -diag, dy: -diag, textAnchor: 'end' as const, baseline: 'auto' as const };
-    case 'SE':
-      return { dx: diag, dy: diag + 10, textAnchor: 'start' as const, baseline: 'auto' as const };
-    case 'SW':
-      return { dx: -diag, dy: diag + 10, textAnchor: 'end' as const, baseline: 'auto' as const };
-  }
 }
 
 /** 渲染單一 1×1 車站圖示（共 7 種經典軌道交通樣式，自動支援多線共點轉乘強化） */
@@ -295,10 +264,8 @@ export const StationSymbol: React.FC<{
 export const StationsLayer: React.FC<StationsLayerProps> = ({
   stations,
   stationGroups,
-  transferFrames,
   paths,
   lines,
-  settings,
   selectedStationIds,
   selectedGroupIds,
   selectionHighlightKind = 'select',
@@ -310,10 +277,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
 }) => {
   const selectedStationSet = new Set(selectedStationIds);
   const selectedGroupSet = new Set(selectedGroupIds);
-  const { hiddenStationIds, hiddenGroupIds } = getHiddenLabelIdsByFrames(
-    transferFrames,
-    stationGroups
-  );
 
   // 未歸屬任何有效合併站群的獨立單站
   const standaloneStations = Object.values(stations).filter(
@@ -344,10 +307,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
         const isSelected = selectedStationSet.has(st.id);
         const isEraseHover = hoveredEraseStationId === st.id;
 
-        const labelRadius =
-          st.style === 'minor' ? GRID_UNIT * 0.3 : GRID_UNIT * 0.48;
-        const layout = getSimpleLabelLayout(st.label.anchor, labelRadius);
-
         return (
           <g
             key={st.id}
@@ -373,28 +332,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               selectionHighlightKind={selectionHighlightKind}
               isEraseHover={isEraseHover}
             />
-
-            {/* 基礎站名預覽（具白色 Halo 描邊；階段 6 將全面升級為獨立站名標籤引擎） */}
-            {st.label.visible &&
-              st.label.name &&
-              !hiddenStationIds.has(st.id) && (
-                <text
-                  x={layout.dx + st.label.offsetX}
-                  y={layout.dy + st.label.offsetY}
-                  textAnchor={layout.textAnchor}
-                  dominantBaseline={layout.baseline}
-                  fontSize={st.label.fontSize}
-                  fontWeight={st.label.bold || st.role === 'terminus' ? 700 : 500}
-                  fontFamily="Noto Sans TC, Inter, sans-serif"
-                  fill="#0F172A"
-                  stroke={st.label.haloEnabled ? settings.backgroundColor : 'none'}
-                  strokeWidth={st.label.haloEnabled ? st.label.haloWidth : 0}
-                  strokeLinejoin="round"
-                  style={{ paintOrder: 'stroke fill', pointerEvents: 'none' }}
-                >
-                  {st.label.name}
-                </text>
-              )}
           </g>
         );
       })}
@@ -426,9 +363,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               minY: bounds.minY * GRID_UNIT - halfOuter,
               maxY: bounds.maxY * GRID_UNIT + halfOuter,
             }
-          : null;
-        const groupLabelLayout = worldBox
-          ? getBoxAnchorLabelLayout(worldBox, group.label.anchor, 8)
           : null;
 
         return (
@@ -683,33 +617,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                   </g>
                 );
               })}
-
-            {/* 合併站共用站名暫時預覽（階段 6 移交 LabelsLayer） */}
-            {group.label.visible &&
-              group.label.name &&
-              groupLabelLayout &&
-              !hiddenGroupIds.has(group.id) && (
-                <text
-                  x={groupLabelLayout.x + group.label.offsetX}
-                  y={groupLabelLayout.y + group.label.offsetY}
-                  textAnchor={groupLabelLayout.textAnchor}
-                  dominantBaseline={groupLabelLayout.baseline}
-                  fontSize={group.label.fontSize}
-                  fontWeight={group.label.bold ? 700 : 500}
-                  fontFamily="Noto Sans TC, Inter, sans-serif"
-                  fill="#0F172A"
-                  stroke={
-                    group.label.haloEnabled ? settings.backgroundColor : 'none'
-                  }
-                  strokeWidth={
-                    group.label.haloEnabled ? group.label.haloWidth : 0
-                  }
-                  strokeLinejoin="round"
-                  style={{ paintOrder: 'stroke fill', pointerEvents: 'none' }}
-                >
-                  {group.label.name}
-                </text>
-              )}
           </g>
         );
       })}
