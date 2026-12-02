@@ -1,14 +1,22 @@
 import React, { useMemo } from 'react';
-import type { MapSettings, RailLine, RailPath } from '../types/map';
+import type { MapSettings, RailLine, RailPath, SegmentOverride } from '../types/map';
 import { GRID_UNIT } from '../utils/grid';
-import { compileLinePaths, type CompiledPathGeometry } from '../utils/pathGeometry';
+import {
+  buildSegmentLineD,
+  compileLinePaths,
+  type CompiledPathGeometry,
+} from '../utils/pathGeometry';
 
 interface LinesLayerProps {
   lines: Record<string, RailLine>;
   paths: Record<string, RailPath>;
   settings: MapSettings;
   selectedPathIds?: string[];
-  onPathClick?: (pathId: string, lineId: string, e: React.MouseEvent) => void;
+  onPathPointerDown?: (
+    pathId: string,
+    lineId: string,
+    e: React.PointerEvent<SVGPathElement>
+  ) => void;
 }
 
 /** 計算雙色相間鐵路的框線厚度與內心寬度 */
@@ -18,14 +26,126 @@ function getStripedMetrics(strokePx: number) {
   return { border, innerWidth };
 }
 
+/** 渲染單一段局部樣式覆寫（例如整條實線其中一段改為興建中虛線或空心線） */
+const SegmentOverrideStroke: React.FC<{
+  path: RailPath;
+  segIndex: number;
+  line: RailLine;
+  override: SegmentOverride;
+  backgroundColor: string;
+}> = ({ path, segIndex, line, override, backgroundColor }) => {
+  const d = buildSegmentLineD(path.points, segIndex, Boolean(path.closed));
+  if (!d) return null;
+
+  const style = override.style ?? line.style;
+  const widthScale = override.width ?? line.width;
+  const color = override.color ?? line.color;
+  const secondaryColor = override.secondaryColor ?? line.secondaryColor;
+  const baseStrokePx = line.width * GRID_UNIT;
+  const strokePx = widthScale * GRID_UNIT;
+  const maskPx = Math.max(baseStrokePx, strokePx) + 2;
+
+  return (
+    <g pointerEvents="none">
+      {/* 先以畫布底色遮蓋原本底層線段，使變細或虛線覆寫能完整透出 */}
+      <path
+        d={d}
+        fill="none"
+        stroke={backgroundColor}
+        strokeWidth={maskPx}
+        strokeLinecap="butt"
+      />
+      {style === 'solid' && (
+        <path
+          d={d}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokePx}
+          strokeLinecap="butt"
+        />
+      )}
+      {style === 'dashed' && (
+        <path
+          d={d}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokePx}
+          strokeLinecap="butt"
+          strokeDasharray={`${Math.max(10, line.stripeLength * GRID_UNIT * 0.65)} ${Math.max(7, line.stripeLength * GRID_UNIT * 0.42)}`}
+        />
+      )}
+      {style === 'hollow' && (
+        <>
+          <path
+            d={d}
+            fill="none"
+            stroke={color}
+            strokeWidth={strokePx}
+            strokeLinecap="butt"
+          />
+          <path
+            d={d}
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth={Math.max(4, strokePx * 0.54)}
+            strokeLinecap="butt"
+          />
+        </>
+      )}
+      {style === 'striped' && (() => {
+        const { innerWidth } = getStripedMetrics(strokePx);
+        const segPx = Math.max(12, line.stripeLength * GRID_UNIT);
+        return (
+          <>
+            <path
+              d={d}
+              fill="none"
+              stroke={line.outlineColor}
+              strokeWidth={strokePx}
+              strokeLinecap="butt"
+            />
+            <path
+              d={d}
+              fill="none"
+              stroke={secondaryColor}
+              strokeWidth={innerWidth}
+              strokeLinecap="butt"
+            />
+            <path
+              d={d}
+              fill="none"
+              stroke={color}
+              strokeWidth={innerWidth}
+              strokeLinecap="butt"
+              strokeDasharray={`${segPx} ${segPx}`}
+            />
+          </>
+        );
+      })()}
+    </g>
+  );
+};
+
 /** 渲染單條路線（同路線全路徑採分層合繪，確保空心雙線／雙色鐵路於道岔交會口無縫連通） */
 const SingleLineGroup: React.FC<{
   line: RailLine;
+  linePaths: RailPath[];
   compiledList: CompiledPathGeometry[];
   backgroundColor: string;
   selectedPathIds: Set<string>;
-  onPathClick?: (pathId: string, lineId: string, e: React.MouseEvent) => void;
-}> = ({ line, compiledList, backgroundColor, selectedPathIds, onPathClick }) => {
+  onPathPointerDown?: (
+    pathId: string,
+    lineId: string,
+    e: React.PointerEvent<SVGPathElement>
+  ) => void;
+}> = ({
+  line,
+  linePaths,
+  compiledList,
+  backgroundColor,
+  selectedPathIds,
+  onPathPointerDown,
+}) => {
   const strokePx = line.width * GRID_UNIT;
   const haloPx = strokePx + Math.max(7, strokePx * 0.34);
 
@@ -72,9 +192,9 @@ const SingleLineGroup: React.FC<{
             strokeLinecap="butt"
             {...props}
             style={interactive ? { cursor: 'pointer' } : undefined}
-            onClick={
-              interactive && onPathClick
-                ? (e) => onPathClick(geo.pathId, line.id, e)
+            onPointerDown={
+              interactive && onPathPointerDown
+                ? (e) => onPathPointerDown(geo.pathId, line.id, e)
                 : undefined
             }
           />
@@ -92,6 +212,41 @@ const SingleLineGroup: React.FC<{
         </React.Fragment>
       );
     });
+
+  const renderOverrides = () =>
+    linePaths.map((p) => {
+      if (!p.segmentOverrides) return null;
+      return Object.entries(p.segmentOverrides).map(([idxStr, ov]) => {
+        if (!ov) return null;
+        return (
+          <SegmentOverrideStroke
+            key={`ov-${p.id}-${idxStr}`}
+            path={p}
+            segIndex={Number(idxStr)}
+            line={line}
+            override={ov}
+            backgroundColor={backgroundColor}
+          />
+        );
+      });
+    });
+
+  const renderSelectionOutline = () =>
+    selectedPathIds.size > 0
+      ? compiledList
+          .filter((g) => selectedPathIds.has(g.pathId))
+          .map((g) => (
+            <path
+              key={`sel-${g.pathId}`}
+              d={g.mainD}
+              fill="none"
+              stroke="#0E62C6"
+              strokeWidth={2.2}
+              strokeDasharray="6 4"
+              pointerEvents="none"
+            />
+          ))
+      : null;
 
   // 1) 純色實線
   if (line.style === 'solid') {
@@ -113,28 +268,16 @@ const SingleLineGroup: React.FC<{
           true
         )}
         {renderFreeCaps('solid-cap', strokePx / 2, line.color)}
-        {selectedPathIds.size > 0 &&
-          compiledList
-            .filter((g) => selectedPathIds.has(g.pathId))
-            .map((g) => (
-              <path
-                key={`sel-${g.pathId}`}
-                d={g.mainD}
-                fill="none"
-                stroke="#0E62C6"
-                strokeWidth={2}
-                strokeDasharray="6 4"
-                pointerEvents="none"
-              />
-            ))}
+        {renderOverrides()}
+        {renderSelectionOutline()}
       </g>
     );
   }
 
   // 2) 虛線（規劃中路線／接駁／渡輪）
   if (line.style === 'dashed') {
-    const dashLen = Math.max(8, line.stripeLength * GRID_UNIT * 0.55);
-    const gapLen = Math.max(6, dashLen * 0.58);
+    const dashLen = Math.max(10, line.stripeLength * GRID_UNIT * 0.65);
+    const gapLen = Math.max(7, dashLen * 0.6);
     return (
       <g data-line-id={line.id}>
         {line.bridgeHalo &&
@@ -153,6 +296,8 @@ const SingleLineGroup: React.FC<{
           },
           true
         )}
+        {renderOverrides()}
+        {renderSelectionOutline()}
       </g>
     );
   }
@@ -168,7 +313,6 @@ const SingleLineGroup: React.FC<{
             strokeWidth: haloPx,
             pointerEvents: 'none',
           })}
-        {/* 先統一繪製整條路線所有路徑的外框色與自由端圓帽 */}
         {renderStrokeList(
           'hollow-outer',
           true,
@@ -179,20 +323,22 @@ const SingleLineGroup: React.FC<{
           true
         )}
         {renderFreeCaps('hollow-outer-cap', strokePx / 2, line.color)}
-        {/* 再統一疊加內部白色通道，並以 innerD 微延伸消除交會縫隙 */}
         {renderStrokeList('hollow-inner', true, {
           stroke: '#FFFFFF',
           strokeWidth: innerPx,
           pointerEvents: 'none',
         })}
         {renderFreeCaps('hollow-inner-cap', innerPx / 2, '#FFFFFF')}
+        {renderOverrides()}
+        {renderSelectionOutline()}
       </g>
     );
   }
 
   // 4) 雙色相間鐵路（黑白相間／紅白相間／自訂雙色＋外框）
+  // 單色長度為 1.0 * stripeLength 格（較初版加倍拉長，視覺上更貼近傳統鐵路標示）
   const { innerWidth } = getStripedMetrics(strokePx);
-  const segPx = Math.max(8, line.stripeLength * GRID_UNIT * 0.52);
+  const segPx = Math.max(12, line.stripeLength * GRID_UNIT);
 
   return (
     <g data-line-id={line.id}>
@@ -200,35 +346,30 @@ const SingleLineGroup: React.FC<{
         renderStrokeList('halo', false, {
           stroke: backgroundColor,
           strokeWidth: haloPx,
-          strokeLinecap: 'butt',
           pointerEvents: 'none',
         })}
-      {/* 第 1 層：全路線統一外框色 */}
       {renderStrokeList(
         'striped-outline',
         true,
         {
           stroke: line.outlineColor,
           strokeWidth: strokePx,
-          strokeLinecap: 'butt',
         },
         true
       )}
-      {/* 第 2 層：全路線統一副色（例如白色）內底，確保道岔無斷層 */}
       {renderStrokeList('striped-base', true, {
         stroke: line.secondaryColor,
         strokeWidth: innerWidth,
-        strokeLinecap: 'butt',
         pointerEvents: 'none',
       })}
-      {/* 第 3 層：主色（例如黑色／紅色／藍色）交替節段 */}
       {renderStrokeList('striped-dashes', false, {
         stroke: line.color,
         strokeWidth: innerWidth,
-        strokeLinecap: 'butt',
         strokeDasharray: `${segPx} ${segPx}`,
         pointerEvents: 'none',
       })}
+      {renderOverrides()}
+      {renderSelectionOutline()}
     </g>
   );
 };
@@ -238,7 +379,7 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
   paths,
   settings,
   selectedPathIds = [],
-  onPathClick,
+  onPathPointerDown,
 }) => {
   const selectedSet = useMemo(() => new Set(selectedPathIds), [selectedPathIds]);
 
@@ -261,21 +402,22 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
         linePaths.length > 0
           ? compileLinePaths(linePaths, settings.cornerRadius)
           : [];
-      return { line, compiledList };
+      return { line, linePaths, compiledList };
     });
   }, [lines, paths, settings.cornerRadius]);
 
   return (
     <g id="layer-lines">
-      {renderedGroups.map(({ line, compiledList }) =>
+      {renderedGroups.map(({ line, linePaths, compiledList }) =>
         compiledList.length > 0 ? (
           <SingleLineGroup
             key={line.id}
             line={line}
+            linePaths={linePaths}
             compiledList={compiledList}
             backgroundColor={settings.backgroundColor}
             selectedPathIds={selectedSet}
-            onPathClick={onPathClick}
+            onPathPointerDown={onPathPointerDown}
           />
         ) : null
       )}

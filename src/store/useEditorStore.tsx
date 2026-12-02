@@ -12,15 +12,25 @@ import type {
   MapSettings,
   ProjectData,
   RailLine,
+  RailPath,
+  SegmentOverride,
   SelectionState,
   Viewport,
 } from '../types/map';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
+import {
+  applyCommitDrawnPath,
+  applyDeletePath,
+  applyDeletePathVertex,
+  applyErasePathSegment,
+  applyInsertPathVertex,
+} from '../utils/pathMutations';
 
 const MAX_HISTORY = 80;
 
 const EMPTY_SELECTION: SelectionState = {
   pathIds: [],
+  selectedSegmentIndex: null,
   stationIds: [],
   groupIds: [],
   transferFrameIds: [],
@@ -45,7 +55,14 @@ interface EditorState {
 }
 
 type EditorAction =
-  | { type: 'COMMIT_PROJECT'; updater: (prev: ProjectData) => ProjectData; nextActiveLineId?: string }
+  | {
+      type: 'COMMIT_PROJECT';
+      updater: (prev: ProjectData) => ProjectData;
+      nextActiveLineId?: string;
+      nextSelection?: SelectionState;
+    }
+  | { type: 'SET_PROJECT_SILENT'; updater: (prev: ProjectData) => ProjectData }
+  | { type: 'PUSH_HISTORY_SNAPSHOT'; snapshot: ProjectData }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
   | { type: 'UPDATE_LINE_SILENT'; lineId: string; patch: Partial<RailLine> }
   | { type: 'UNDO' }
@@ -100,6 +117,25 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         past: nextPast,
         future: [],
         activeLineId: nextActiveLineId,
+        selection: action.nextSelection ?? state.selection,
+      };
+    }
+
+    case 'SET_PROJECT_SILENT': {
+      const nextProject = action.updater(state.project);
+      if (nextProject === state.project) return state;
+      return {
+        ...state,
+        project: nextProject,
+      };
+    }
+
+    case 'PUSH_HISTORY_SNAPSHOT': {
+      if (action.snapshot === state.project) return state;
+      return {
+        ...state,
+        past: [...state.past, action.snapshot].slice(-MAX_HISTORY),
+        future: [],
       };
     }
 
@@ -245,7 +281,12 @@ export interface EditorContextValue {
   effectiveSnapStep: GridSnapStep;
   canUndo: boolean;
   canRedo: boolean;
-  commitProject: (updater: (prev: ProjectData) => ProjectData) => void;
+  commitProject: (
+    updater: (prev: ProjectData) => ProjectData,
+    options?: { nextActiveLineId?: string; nextSelection?: SelectionState }
+  ) => void;
+  setProjectSilent: (updater: (prev: ProjectData) => ProjectData) => void;
+  pushHistorySnapshot: (snapshot: ProjectData) => void;
   updateSettings: (patch: Partial<MapSettings>, recordHistory?: boolean) => void;
   toggleGrid: () => void;
   /** 路線管理 CRUD */
@@ -254,6 +295,18 @@ export interface EditorContextValue {
   duplicateLine: (lineId: string) => void;
   deleteLine: (lineId: string) => void;
   moveLineOrder: (lineId: string, direction: 'up' | 'down') => void;
+  /** 路徑拉線與局部編輯 */
+  commitDrawnPath: (lineId: string, points: GridPoint[]) => void;
+  updatePath: (pathId: string, patch: Partial<RailPath>, recordHistory?: boolean) => void;
+  setSegmentOverride: (
+    pathId: string,
+    segIndex: number,
+    override: SegmentOverride | null
+  ) => void;
+  insertPathVertex: (pathId: string, segIndex: number, point: GridPoint) => void;
+  deletePathVertex: (pathId: string, vertexIndex: number) => void;
+  erasePathSegment: (pathId: string, segIndex: number) => void;
+  deletePath: (pathId: string) => void;
   loadShowcase: () => void;
   clearCanvasPaths: () => void;
   undo: () => void;
@@ -284,8 +337,30 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       : 1
     : state.snapStep;
 
-  const commitProject = useCallback((updater: (prev: ProjectData) => ProjectData) => {
-    dispatch({ type: 'COMMIT_PROJECT', updater });
+  const commitProject = useCallback(
+    (
+      updater: (prev: ProjectData) => ProjectData,
+      options?: { nextActiveLineId?: string; nextSelection?: SelectionState }
+    ) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater,
+        nextActiveLineId: options?.nextActiveLineId,
+        nextSelection: options?.nextSelection,
+      });
+    },
+    []
+  );
+
+  const setProjectSilent = useCallback(
+    (updater: (prev: ProjectData) => ProjectData) => {
+      dispatch({ type: 'SET_PROJECT_SILENT', updater });
+    },
+    []
+  );
+
+  const pushHistorySnapshot = useCallback((snapshot: ProjectData) => {
+    dispatch({ type: 'PUSH_HISTORY_SNAPSHOT', snapshot });
   }, []);
 
   const updateSettings = useCallback(
@@ -403,7 +478,6 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextLines = { ...prev.lines };
         delete nextLines[lineId];
 
-        // 同步清除隸屬於該路線的所有路徑，避免殘留孤立路徑
         const nextPaths: ProjectData['paths'] = {};
         for (const [pid, path] of Object.entries(prev.paths)) {
           if (path.lineId !== lineId) {
@@ -426,7 +500,6 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const ordered = Object.values(prev.lines).sort((a, b) => a.zIndex - b.zIndex);
         const idx = ordered.findIndex((l) => l.id === lineId);
         if (idx === -1) return prev;
-        // 'up' 代表移至更上層（zIndex 變大），'down' 代表移至更下層（zIndex 變小）
         const swapIdx = direction === 'up' ? idx + 1 : idx - 1;
         if (swapIdx < 0 || swapIdx >= ordered.length) return prev;
 
@@ -446,10 +519,105 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const commitDrawnPath = useCallback((lineId: string, points: GridPoint[]) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => applyCommitDrawnPath(prev, lineId, points).project,
+    });
+  }, []);
+
+  const updatePath = useCallback(
+    (pathId: string, patch: Partial<RailPath>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.paths[pathId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          paths: {
+            ...prev.paths,
+            [pathId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const setSegmentOverride = useCallback(
+    (pathId: string, segIndex: number, override: SegmentOverride | null) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const target = prev.paths[pathId];
+          if (!target) return prev;
+          const nextOverrides: Record<number, SegmentOverride> = {
+            ...(target.segmentOverrides ?? {}),
+          };
+          if (!override || Object.keys(override).length === 0) {
+            delete nextOverrides[segIndex];
+          } else {
+            nextOverrides[segIndex] = override;
+          }
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...target,
+                segmentOverrides:
+                  Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const insertPathVertex = useCallback(
+    (pathId: string, segIndex: number, point: GridPoint) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => applyInsertPathVertex(prev, pathId, segIndex, point).project,
+      });
+    },
+    []
+  );
+
+  const deletePathVertex = useCallback((pathId: string, vertexIndex: number) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => applyDeletePathVertex(prev, pathId, vertexIndex),
+    });
+  }, []);
+
+  const erasePathSegment = useCallback((pathId: string, segIndex: number) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => applyErasePathSegment(prev, pathId, segIndex),
+    });
+  }, []);
+
+  const deletePath = useCallback((pathId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => applyDeletePath(prev, pathId),
+    });
+  }, []);
+
   const loadShowcase = useCallback(() => {
     dispatch({
       type: 'COMMIT_PROJECT',
       nextActiveLineId: 'line_o',
+      nextSelection: EMPTY_SELECTION,
       updater: (prev) => ({
         ...prev,
         lines: createStarterLines(),
@@ -461,6 +629,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const clearCanvasPaths = useCallback(() => {
     dispatch({
       type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
       updater: (prev) => ({
         ...prev,
         paths: {},
@@ -533,6 +702,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       canUndo: state.past.length > 0,
       canRedo: state.future.length > 0,
       commitProject,
+      setProjectSilent,
+      pushHistorySnapshot,
       updateSettings,
       toggleGrid,
       addLine,
@@ -540,6 +711,13 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       duplicateLine,
       deleteLine,
       moveLineOrder,
+      commitDrawnPath,
+      updatePath,
+      setSegmentOverride,
+      insertPathVertex,
+      deletePathVertex,
+      erasePathSegment,
+      deletePath,
       loadShowcase,
       clearCanvasPaths,
       undo,
@@ -562,6 +740,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       state,
       effectiveSnapStep,
       commitProject,
+      setProjectSilent,
+      pushHistorySnapshot,
       updateSettings,
       toggleGrid,
       addLine,
@@ -569,6 +749,13 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       duplicateLine,
       deleteLine,
       moveLineOrder,
+      commitDrawnPath,
+      updatePath,
+      setSegmentOverride,
+      insertPathVertex,
+      deletePathVertex,
+      erasePathSegment,
+      deletePath,
       loadShowcase,
       clearCanvasPaths,
       undo,

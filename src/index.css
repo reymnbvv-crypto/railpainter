@@ -1102,6 +1102,62 @@ select {
   border-color: var(--border-strong);
 }
 
+.context-card {
+  background: hsl(213, 60%, 98%);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  padding: 10px !important;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mini-chip {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-panel);
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mini-chip:hover {
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+
+.mini-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.link-reset-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.link-reset-btn:hover {
+  text-decoration: underline;
+}
+
+.micro-tip {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
 /* ============================================================================
    底部狀態列（StatusBar）
    ============================================================================ */

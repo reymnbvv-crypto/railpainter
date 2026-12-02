@@ -216,6 +216,8 @@ export interface Viewport {
 /** 目前選取狀態 */
 export interface SelectionState {
   pathIds: string[];
+  /** 當選取單一路徑時，可進一步指定其中某一線段索引（用於局部樣式覆寫） */
+  selectedSegmentIndex?: number | null;
   stationIds: string[];
   groupIds: string[];
   transferFrameIds: string[];

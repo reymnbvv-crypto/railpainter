@@ -16,10 +16,19 @@ import {
 } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type {
+  JunctionTurnMode,
   LineVisualStyle,
   LineWidthScale,
   RailLine,
 } from '../types/map';
+
+const JUNCTION_MODE_OPTIONS: { value: JunctionTurnMode; label: string }[] = [
+  { value: 'auto', label: '自動順向' },
+  { value: 'left', label: '左切' },
+  { value: 'right', label: '右切' },
+  { value: 'both', label: '雙側對稱' },
+  { value: 'sharp', label: '直角硬接' },
+];
 
 const STYLE_OPTIONS: { value: LineVisualStyle; label: string; desc: string }[] = [
   { value: 'solid', label: '純色實線', desc: '捷運／地鐵' },
@@ -54,7 +63,7 @@ function renderLinePreviewSwatch(line: RailLine) {
         className="line-swatch-preview"
         style={{
           border: `1.5px solid ${line.outlineColor}`,
-          background: `repeating-linear-gradient(90deg, ${line.color} 0 6px, ${line.secondaryColor} 6px 12px)`,
+          background: `repeating-linear-gradient(90deg, ${line.color} 0 11px, ${line.secondaryColor} 11px 22px)`,
         }}
       />
     );
@@ -75,7 +84,7 @@ function renderLinePreviewSwatch(line: RailLine) {
       <div
         className="line-swatch-preview"
         style={{
-          background: `repeating-linear-gradient(90deg, ${line.color} 0 6px, transparent 6px 10px)`,
+          background: `repeating-linear-gradient(90deg, ${line.color} 0 8px, transparent 8px 13px)`,
         }}
       />
     );
@@ -98,6 +107,9 @@ export const InspectorPanel: React.FC = () => {
     duplicateLine,
     deleteLine,
     moveLineOrder,
+    updatePath,
+    setSegmentOverride,
+    deletePath,
     loadShowcase,
     clearCanvasPaths,
   } = useEditorStore();
@@ -109,6 +121,19 @@ export const InspectorPanel: React.FC = () => {
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
+
+  const selectedPath =
+    state.selection.pathIds.length === 1
+      ? paths[state.selection.pathIds[0]] ?? null
+      : null;
+  const selectedSegIdx =
+    selectedPath && state.selection.selectedSegmentIndex != null
+      ? state.selection.selectedSegmentIndex
+      : null;
+  const activeSegmentOverride =
+    selectedPath && selectedSegIdx != null
+      ? selectedPath.segmentOverrides?.[selectedSegIdx]
+      : undefined;
 
   const pathCountByLine = Object.values(paths).reduce<Record<string, number>>(
     (acc, p) => {
@@ -154,6 +179,197 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
+            {/* 0. 選中單一路徑時顯示局部編輯卡片（道岔方向、單段覆寫、環線、刪除） */}
+            {selectedPath && (
+              <section className="panel-section context-card">
+                <div className="panel-heading">
+                  <span>
+                    已選取路徑（{selectedPath.points.length} 頂點
+                    {selectedSegIdx != null ? ` · 第 ${selectedSegIdx + 1} 段` : ''}）
+                  </span>
+                  <button
+                    type="button"
+                    className="row-icon-btn is-danger"
+                    title="刪除此段路徑 (Delete)"
+                    onClick={() => deletePath(selectedPath.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {selectedPath.points.length >= 3 && (
+                  <div className="field-row">
+                    <span className="field-label">閉合為環狀線</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(selectedPath.closed)}
+                      className={`toggle-switch ${selectedPath.closed ? 'is-on' : ''}`}
+                      onClick={() =>
+                        updatePath(
+                          selectedPath.id,
+                          { closed: !selectedPath.closed },
+                          true
+                        )
+                      }
+                    />
+                  </div>
+                )}
+
+                {selectedPath.startJunction && (
+                  <div className="stacked-field">
+                    <span>起點純線路道岔方向</span>
+                    <div className="chip-row">
+                      {JUNCTION_MODE_OPTIONS.map((opt) => (
+                        <button
+                          key={`sj-${opt.value}`}
+                          type="button"
+                          className={`mini-chip ${
+                            selectedPath.startJunction?.turnMode === opt.value
+                              ? 'is-active'
+                              : ''
+                          }`}
+                          onClick={() =>
+                            updatePath(
+                              selectedPath.id,
+                              {
+                                startJunction: {
+                                  ...selectedPath.startJunction!,
+                                  turnMode: opt.value,
+                                },
+                              },
+                              true
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {selectedPath.endJunction && (
+                  <div className="stacked-field">
+                    <span>終點純線路道岔方向</span>
+                    <div className="chip-row">
+                      {JUNCTION_MODE_OPTIONS.map((opt) => (
+                        <button
+                          key={`ej-${opt.value}`}
+                          type="button"
+                          className={`mini-chip ${
+                            selectedPath.endJunction?.turnMode === opt.value
+                              ? 'is-active'
+                              : ''
+                          }`}
+                          onClick={() =>
+                            updatePath(
+                              selectedPath.id,
+                              {
+                                endJunction: {
+                                  ...selectedPath.endJunction!,
+                                  turnMode: opt.value,
+                                },
+                              },
+                              true
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {selectedSegIdx != null && (
+                  <div className="stacked-field">
+                    <div className="field-row">
+                      <span>第 {selectedSegIdx + 1} 段局部樣式覆寫</span>
+                      {activeSegmentOverride && (
+                        <button
+                          type="button"
+                          className="link-reset-btn"
+                          onClick={() =>
+                            setSegmentOverride(selectedPath.id, selectedSegIdx, null)
+                          }
+                        >
+                          恢復預設
+                        </button>
+                      )}
+                    </div>
+                    <div className="chip-row">
+                      <button
+                        type="button"
+                        className={`mini-chip ${!activeSegmentOverride?.style ? 'is-active' : ''}`}
+                        onClick={() =>
+                          setSegmentOverride(selectedPath.id, selectedSegIdx, {
+                            ...(activeSegmentOverride ?? {}),
+                            style: undefined,
+                          })
+                        }
+                      >
+                        跟隨路線
+                      </button>
+                      {STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={`seg-st-${opt.value}`}
+                          type="button"
+                          className={`mini-chip ${
+                            activeSegmentOverride?.style === opt.value ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            setSegmentOverride(selectedPath.id, selectedSegIdx, {
+                              ...(activeSegmentOverride ?? {}),
+                              style: opt.value,
+                            })
+                          }
+                        >
+                          {STYLE_LABELS[opt.value]}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="chip-row">
+                      <button
+                        type="button"
+                        className={`mini-chip ${!activeSegmentOverride?.width ? 'is-active' : ''}`}
+                        onClick={() =>
+                          setSegmentOverride(selectedPath.id, selectedSegIdx, {
+                            ...(activeSegmentOverride ?? {}),
+                            width: undefined,
+                          })
+                        }
+                      >
+                        原寬度
+                      </button>
+                      {WIDTH_OPTIONS.map((opt) => (
+                        <button
+                          key={`seg-w-${opt.value}`}
+                          type="button"
+                          className={`mini-chip ${
+                            activeSegmentOverride?.width === opt.value ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            setSegmentOverride(selectedPath.id, selectedSegIdx, {
+                              ...(activeSegmentOverride ?? {}),
+                              width: opt.value,
+                            })
+                          }
+                        >
+                          {opt.label} 格
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="micro-tip">
+                  拖曳頂點改位置 · 雙擊頂點刪除 · 拖曳菱形中點拉出新彎 · 按住直線段整段平移
+                </div>
+              </section>
+            )}
+
             {/* 1. 路線圖層清單（上層在上、下層在下） */}
             <section className="panel-section">
               <div className="panel-heading">
@@ -387,7 +603,7 @@ export const InspectorPanel: React.FC = () => {
                             className="railway-preset-bar"
                             style={{
                               borderColor: preset.outlineColor,
-                              background: `repeating-linear-gradient(90deg, ${preset.color} 0 5px, ${preset.secondaryColor} 5px 10px)`,
+                              background: `repeating-linear-gradient(90deg, ${preset.color} 0 9px, ${preset.secondaryColor} 9px 18px)`,
                             }}
                           />
                           <span>{preset.label.split('（')[0]}</span>
@@ -440,13 +656,13 @@ export const InspectorPanel: React.FC = () => {
                   activeLine.style === 'dashed') && (
                   <div className="field-row">
                     <span className="field-label">
-                      {activeLine.style === 'striped' ? '條紋節距' : '虛線節距'}
+                      {activeLine.style === 'striped' ? '單色區間長度（格）' : '虛線節距'}
                     </span>
                     <div className="range-group">
                       <input
                         type="range"
-                        min={0.5}
-                        max={2.2}
+                        min={0.3}
+                        max={2.5}
                         step={0.1}
                         value={activeLine.stripeLength}
                         onChange={(e) =>

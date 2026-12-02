@@ -597,3 +597,36 @@ function buildSingleRoundedPath(
 
   return cmds.join(' ');
 }
+
+/** 編譯任意點列為平滑圓弧 SVG path d（供拉線即時預覽、橡皮擦與站間刪除高亮共用） */
+export function compileSimpleRoundedD(
+  points: GridPoint[],
+  cornerRadiusGrid: number,
+  closed = false
+): string {
+  const pts = dedupeWorldPoints(points);
+  if (pts.length < 2) return '';
+  return buildSingleRoundedPath(
+    pts,
+    Math.max(0, cornerRadiusGrid * GRID_UNIT),
+    closed,
+    null,
+    null,
+    0
+  );
+}
+
+/** 取得路徑上單一線段 segIndex 的直線段 SVG d（世界座標） */
+export function buildSegmentLineD(
+  points: GridPoint[],
+  segIndex: number,
+  closed = false
+): string {
+  const n = points.length;
+  if (n < 2) return '';
+  const segCount = closed ? n : n - 1;
+  if (segIndex < 0 || segIndex >= segCount) return '';
+  const a = points[segIndex];
+  const b = points[(segIndex + 1) % n];
+  return `M ${fmt(a.x * GRID_UNIT)} ${fmt(a.y * GRID_UNIT)} L ${fmt(b.x * GRID_UNIT)} ${fmt(b.y * GRID_UNIT)}`;
+}

@@ -40,6 +40,7 @@ const EditorWorkspace: React.FC = () => {
     setSpacePressed,
     zoomAt,
     centerOrigin,
+    deletePath,
   } = useEditorStore();
 
   const handleZoomByFactor = useCallback(
@@ -85,6 +86,17 @@ const EditorWorkspace: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
         redo();
+        return;
+      }
+
+      // 選取模式下按 Delete 刪除目前選中之路線路徑
+      if (
+        e.key === 'Delete' &&
+        state.activeTool === 'select' &&
+        state.selection.pathIds.length > 0
+      ) {
+        e.preventDefault();
+        state.selection.pathIds.forEach((pid) => deletePath(pid));
         return;
       }
 
@@ -144,6 +156,9 @@ const EditorWorkspace: React.FC = () => {
     setAltPressed,
     setSpacePressed,
     handleResetView,
+    state.activeTool,
+    state.selection.pathIds,
+    deletePath,
   ]);
 
   return (
