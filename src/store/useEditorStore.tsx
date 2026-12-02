@@ -1,0 +1,376 @@
+import React, { createContext, useCallback, useContext, useMemo, useReducer } from 'react';
+import { createInitialProject } from '../data/presets';
+import type {
+  EditorTool,
+  GridPoint,
+  GridSnapStep,
+  MapSettings,
+  ProjectData,
+  SelectionState,
+  Viewport,
+} from '../types/map';
+import { clamp, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
+
+const MAX_HISTORY = 80;
+
+const EMPTY_SELECTION: SelectionState = {
+  pathIds: [],
+  stationIds: [],
+  groupIds: [],
+  transferFrameIds: [],
+};
+
+interface EditorState {
+  project: ProjectData;
+  past: ProjectData[];
+  future: ProjectData[];
+  activeTool: EditorTool;
+  activeLineId: string;
+  /** 工具列選擇的吸附步進（1.0 整格 或 0.5 半格） */
+  snapStep: GridSnapStep;
+  /** 是否正按住 Alt 鍵（暫時反向切換整格／半格） */
+  altPressed: boolean;
+  /** 是否正按住空白鍵（暫時切換手掌拖曳平移） */
+  spacePressed: boolean;
+  viewport: Viewport;
+  /** 目前滑鼠於畫布上吸附後的邏輯網格座標 */
+  cursorGrid: GridPoint | null;
+  selection: SelectionState;
+}
+
+type EditorAction =
+  | { type: 'COMMIT_PROJECT'; updater: (prev: ProjectData) => ProjectData }
+  | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
+  | { type: 'UNDO' }
+  | { type: 'REDO' }
+  | { type: 'SET_TOOL'; tool: EditorTool }
+  | { type: 'SET_ACTIVE_LINE'; lineId: string }
+  | { type: 'SET_SNAP_STEP'; step: GridSnapStep }
+  | { type: 'SET_ALT_PRESSED'; pressed: boolean }
+  | { type: 'SET_SPACE_PRESSED'; pressed: boolean }
+  | { type: 'SET_VIEWPORT'; viewport: Viewport }
+  | { type: 'PAN_BY'; dx: number; dy: number }
+  | { type: 'ZOOM_AT'; nextZoom: number; pivotX: number; pivotY: number }
+  | { type: 'SET_CURSOR_GRID'; point: GridPoint | null }
+  | { type: 'SET_SELECTION'; selection: SelectionState }
+  | { type: 'CLEAR_SELECTION' };
+
+function createInitialState(): EditorState {
+  const project = createInitialProject();
+  const firstLineId = Object.keys(project.lines)[0] ?? '';
+  return {
+    project,
+    past: [],
+    future: [],
+    activeTool: 'select',
+    activeLineId: firstLineId,
+    snapStep: 1,
+    altPressed: false,
+    spacePressed: false,
+    viewport: {
+      offsetX: 480,
+      offsetY: 320,
+      zoom: 1,
+    },
+    cursorGrid: null,
+    selection: EMPTY_SELECTION,
+  };
+}
+
+function editorReducer(state: EditorState, action: EditorAction): EditorState {
+  switch (action.type) {
+    case 'COMMIT_PROJECT': {
+      const nextProject = action.updater(state.project);
+      if (nextProject === state.project) return state;
+      const nextPast = [...state.past, state.project].slice(-MAX_HISTORY);
+      return {
+        ...state,
+        project: nextProject,
+        past: nextPast,
+        future: [],
+      };
+    }
+
+    case 'UPDATE_SETTINGS': {
+      const nextProject: ProjectData = {
+        ...state.project,
+        settings: {
+          ...state.project.settings,
+          ...action.patch,
+        },
+      };
+      if (action.recordHistory) {
+        const nextPast = [...state.past, state.project].slice(-MAX_HISTORY);
+        return {
+          ...state,
+          project: nextProject,
+          past: nextPast,
+          future: [],
+        };
+      }
+      return {
+        ...state,
+        project: nextProject,
+      };
+    }
+
+    case 'UNDO': {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
+      const nextPast = state.past.slice(0, -1);
+      return {
+        ...state,
+        project: previous,
+        past: nextPast,
+        future: [state.project, ...state.future].slice(0, MAX_HISTORY),
+        selection: EMPTY_SELECTION,
+      };
+    }
+
+    case 'REDO': {
+      if (state.future.length === 0) return state;
+      const [next, ...restFuture] = state.future;
+      return {
+        ...state,
+        project: next,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: restFuture,
+        selection: EMPTY_SELECTION,
+      };
+    }
+
+    case 'SET_TOOL':
+      return { ...state, activeTool: action.tool };
+
+    case 'SET_ACTIVE_LINE':
+      return { ...state, activeLineId: action.lineId };
+
+    case 'SET_SNAP_STEP':
+      return { ...state, snapStep: action.step };
+
+    case 'SET_ALT_PRESSED':
+      return state.altPressed === action.pressed
+        ? state
+        : { ...state, altPressed: action.pressed };
+
+    case 'SET_SPACE_PRESSED':
+      return state.spacePressed === action.pressed
+        ? state
+        : { ...state, spacePressed: action.pressed };
+
+    case 'SET_VIEWPORT':
+      return { ...state, viewport: action.viewport };
+
+    case 'PAN_BY':
+      return {
+        ...state,
+        viewport: {
+          ...state.viewport,
+          offsetX: state.viewport.offsetX + action.dx,
+          offsetY: state.viewport.offsetY + action.dy,
+        },
+      };
+
+    case 'ZOOM_AT': {
+      const clampedZoom = clamp(action.nextZoom, MIN_ZOOM, MAX_ZOOM);
+      const ratio = clampedZoom / state.viewport.zoom;
+      return {
+        ...state,
+        viewport: {
+          zoom: clampedZoom,
+          offsetX: action.pivotX - (action.pivotX - state.viewport.offsetX) * ratio,
+          offsetY: action.pivotY - (action.pivotY - state.viewport.offsetY) * ratio,
+        },
+      };
+    }
+
+    case 'SET_CURSOR_GRID':
+      if (
+        state.cursorGrid?.x === action.point?.x &&
+        state.cursorGrid?.y === action.point?.y
+      ) {
+        return state;
+      }
+      return { ...state, cursorGrid: action.point };
+
+    case 'SET_SELECTION':
+      return { ...state, selection: action.selection };
+
+    case 'CLEAR_SELECTION':
+      return { ...state, selection: EMPTY_SELECTION };
+
+    default:
+      return state;
+  }
+}
+
+export interface EditorContextValue {
+  state: EditorState;
+  /** 結合工具列設定與 Alt 快捷鍵後的實際吸附步進 */
+  effectiveSnapStep: GridSnapStep;
+  canUndo: boolean;
+  canRedo: boolean;
+  commitProject: (updater: (prev: ProjectData) => ProjectData) => void;
+  updateSettings: (patch: Partial<MapSettings>, recordHistory?: boolean) => void;
+  toggleGrid: () => void;
+  undo: () => void;
+  redo: () => void;
+  setTool: (tool: EditorTool) => void;
+  setActiveLineId: (lineId: string) => void;
+  setSnapStep: (step: GridSnapStep) => void;
+  toggleSnapStep: () => void;
+  setAltPressed: (pressed: boolean) => void;
+  setSpacePressed: (pressed: boolean) => void;
+  setViewport: (viewport: Viewport) => void;
+  panBy: (dx: number, dy: number) => void;
+  zoomAt: (nextZoom: number, pivotX: number, pivotY: number) => void;
+  centerOrigin: (canvasWidth: number, canvasHeight: number) => void;
+  setCursorGrid: (point: GridPoint | null) => void;
+  setSelection: (selection: SelectionState) => void;
+  clearSelection: () => void;
+}
+
+const EditorContext = createContext<EditorContextValue | null>(null);
+
+export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, dispatch] = useReducer(editorReducer, undefined, createInitialState);
+
+  const effectiveSnapStep: GridSnapStep = state.altPressed
+    ? state.snapStep === 1
+      ? 0.5
+      : 1
+    : state.snapStep;
+
+  const commitProject = useCallback((updater: (prev: ProjectData) => ProjectData) => {
+    dispatch({ type: 'COMMIT_PROJECT', updater });
+  }, []);
+
+  const updateSettings = useCallback(
+    (patch: Partial<MapSettings>, recordHistory = false) => {
+      dispatch({ type: 'UPDATE_SETTINGS', patch, recordHistory });
+    },
+    []
+  );
+
+  const toggleGrid = useCallback(() => {
+    dispatch({
+      type: 'UPDATE_SETTINGS',
+      patch: { showGrid: !state.project.settings.showGrid },
+      recordHistory: false,
+    });
+  }, [state.project.settings.showGrid]);
+
+  const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
+  const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
+  const setTool = useCallback((tool: EditorTool) => dispatch({ type: 'SET_TOOL', tool }), []);
+  const setActiveLineId = useCallback(
+    (lineId: string) => dispatch({ type: 'SET_ACTIVE_LINE', lineId }),
+    []
+  );
+  const setSnapStep = useCallback(
+    (step: GridSnapStep) => dispatch({ type: 'SET_SNAP_STEP', step }),
+    []
+  );
+  const toggleSnapStep = useCallback(() => {
+    dispatch({ type: 'SET_SNAP_STEP', step: state.snapStep === 1 ? 0.5 : 1 });
+  }, [state.snapStep]);
+  const setAltPressed = useCallback(
+    (pressed: boolean) => dispatch({ type: 'SET_ALT_PRESSED', pressed }),
+    []
+  );
+  const setSpacePressed = useCallback(
+    (pressed: boolean) => dispatch({ type: 'SET_SPACE_PRESSED', pressed }),
+    []
+  );
+  const setViewport = useCallback(
+    (viewport: Viewport) => dispatch({ type: 'SET_VIEWPORT', viewport }),
+    []
+  );
+  const panBy = useCallback(
+    (dx: number, dy: number) => dispatch({ type: 'PAN_BY', dx, dy }),
+    []
+  );
+  const zoomAt = useCallback(
+    (nextZoom: number, pivotX: number, pivotY: number) =>
+      dispatch({ type: 'ZOOM_AT', nextZoom, pivotX, pivotY }),
+    []
+  );
+  const centerOrigin = useCallback((canvasWidth: number, canvasHeight: number) => {
+    dispatch({
+      type: 'SET_VIEWPORT',
+      viewport: {
+        offsetX: Math.round(canvasWidth / 2),
+        offsetY: Math.round(canvasHeight / 2),
+        zoom: 1,
+      },
+    });
+  }, []);
+  const setCursorGrid = useCallback(
+    (point: GridPoint | null) => dispatch({ type: 'SET_CURSOR_GRID', point }),
+    []
+  );
+  const setSelection = useCallback(
+    (selection: SelectionState) => dispatch({ type: 'SET_SELECTION', selection }),
+    []
+  );
+  const clearSelection = useCallback(() => dispatch({ type: 'CLEAR_SELECTION' }), []);
+
+  const value = useMemo<EditorContextValue>(
+    () => ({
+      state,
+      effectiveSnapStep,
+      canUndo: state.past.length > 0,
+      canRedo: state.future.length > 0,
+      commitProject,
+      updateSettings,
+      toggleGrid,
+      undo,
+      redo,
+      setTool,
+      setActiveLineId,
+      setSnapStep,
+      toggleSnapStep,
+      setAltPressed,
+      setSpacePressed,
+      setViewport,
+      panBy,
+      zoomAt,
+      centerOrigin,
+      setCursorGrid,
+      setSelection,
+      clearSelection,
+    }),
+    [
+      state,
+      effectiveSnapStep,
+      commitProject,
+      updateSettings,
+      toggleGrid,
+      undo,
+      redo,
+      setTool,
+      setActiveLineId,
+      setSnapStep,
+      toggleSnapStep,
+      setAltPressed,
+      setSpacePressed,
+      setViewport,
+      panBy,
+      zoomAt,
+      centerOrigin,
+      setCursorGrid,
+      setSelection,
+      clearSelection,
+    ]
+  );
+
+  return <EditorContext.Provider value={value}>{children}</EditorContext.Provider>;
+};
+
+export function useEditorStore(): EditorContextValue {
+  const ctx = useContext(EditorContext);
+  if (!ctx) {
+    throw new Error('useEditorStore 必須在 EditorProvider 內部使用');
+  }
+  return ctx;
+}

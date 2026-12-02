@@ -1,0 +1,222 @@
+/**
+ * RailPainter 核心資料型別定義
+ * 涵蓋網格座標、路線、折線路徑與純線路道岔交會、車站、合併站群、轉乘框、站名標籤與編輯器狀態。
+ */
+
+/** 邏輯網格座標（以 1 格網格為 1.0 單位，半格為 0.5） */
+export interface GridPoint {
+  x: number;
+  y: number;
+}
+
+/** 網格吸附步進：整格 1.0 或半格 0.5 */
+export type GridSnapStep = 1 | 0.5;
+
+/** 網格參考線顯示模式 */
+export type GridDisplayMode = 'lines' | 'dots' | 'none';
+
+/** 線路寬度比例（以 1 格網格寬度為基準） */
+export type LineWidthScale = 1 | 0.85 | 0.7;
+
+/** 線路視覺樣式 */
+export type LineVisualStyle = 'solid' | 'striped' | 'hollow' | 'dashed';
+
+/** 純線路交會（道岔分岔）切出方向模式 */
+export type JunctionTurnMode = 'auto' | 'left' | 'right' | 'both' | 'sharp';
+
+/** 路徑端點與同線主路徑之交會資訊 */
+export interface TrackJunction {
+  /** 所銜接的同線目標路徑 ID */
+  targetPathId: string;
+  /** 道岔切線彎出模式 */
+  turnMode: JunctionTurnMode;
+}
+
+/** 單一線段樣式覆寫（支援同一條線局部改為興建中虛線、空心或不同寬度） */
+export interface SegmentOverride {
+  style?: LineVisualStyle;
+  width?: LineWidthScale;
+  color?: string;
+  secondaryColor?: string;
+}
+
+/** 路線主檔（管理整條路線之色彩、寬度、樣式與圖層順序） */
+export interface RailLine {
+  id: string;
+  name: string;
+  code: string;
+  color: string;
+  /** 副色（主要用於雙色相間鐵路樣式，例如白／黑／紅） */
+  secondaryColor: string;
+  /** 外框色（主要用於雙色相間鐵路之兩側邊框） */
+  outlineColor: string;
+  width: LineWidthScale;
+  style: LineVisualStyle;
+  /** 雙色相間條紋節距（單位：格） */
+  stripeLength: number;
+  /** 圖層渲染順序（數值越大越靠上） */
+  zIndex: number;
+  /** 啟用跨線立體交叉白色外描邊斷開效果 */
+  bridgeHalo: boolean;
+  visible: boolean;
+}
+
+/** 屬於某條路線的一段連續八方位折線路徑 */
+export interface RailPath {
+  id: string;
+  lineId: string;
+  points: GridPoint[];
+  /** 是否為閉合環狀線 */
+  closed?: boolean;
+  /** 起點純線路分岔交會設定 */
+  startJunction?: TrackJunction | null;
+  /** 終點純線路分岔交會設定 */
+  endJunction?: TrackJunction | null;
+  /** 以線段索引（points[i] -> points[i+1]）為鍵之局部樣式覆寫 */
+  segmentOverrides?: Record<number, SegmentOverride>;
+}
+
+/** 單一普通車站（1×1）視覺樣式 */
+export type StationVisualStyle =
+  | 'circle-black'
+  | 'circle-line'
+  | 'solid'
+  | 'rounded-square'
+  | 'badge'
+  | 'express-hollow'
+  | 'minor';
+
+/** 車站層級角色 */
+export type StationRole = 'normal' | 'terminus' | 'express';
+
+/** 站名 8 方位錨點 */
+export type LabelAnchor = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+
+/** 站名排佈方向 */
+export type LabelOrientation = 'horizontal' | 'vertical' | 'diag-45' | 'diag-neg45';
+
+/** 站名附屬轉乘圖示 */
+export type LabelAuxIcon = 'airport' | 'hsr' | 'rail' | 'ferry';
+
+/** 車站／站群標籤設定 */
+export interface StationLabel {
+  name: string;
+  subName: string;
+  showLineBadges: boolean;
+  icons: LabelAuxIcon[];
+  anchor: LabelAnchor;
+  offsetX: number;
+  offsetY: number;
+  orientation: LabelOrientation;
+  fontSize: number;
+  bold: boolean;
+  haloEnabled: boolean;
+  haloWidth: number;
+  visible: boolean;
+}
+
+/** 車站節點（基礎尺寸 1×1，座標對齊網格而不切斷底層路線） */
+export interface Station {
+  id: string;
+  x: number;
+  y: number;
+  style: StationVisualStyle;
+  badgeCode: string;
+  role: StationRole;
+  /** 若已被合併成雙連／多連站，記錄所屬站群 ID */
+  groupId: string | null;
+  label: StationLabel;
+}
+
+/** 合併站內部呈現模式 */
+export type StationGroupInnerStyle = 'clean-white' | 'show-dots' | 'show-badges';
+
+/** 合併車站（雙連站／多連站） */
+export interface StationGroup {
+  id: string;
+  stationIds: string[];
+  shapeMode: 'auto-pill' | 'union-outline';
+  innerStyle: StationGroupInnerStyle;
+  borderColor: string;
+  fillColor: string;
+  label: StationLabel;
+}
+
+/** 轉乘框視覺類型 */
+export type TransferFrameType =
+  | 'box-solid'
+  | 'box-dashed'
+  | 'tinted-zone'
+  | 'connector-tube'
+  | 'connector-dashed';
+
+/** 轉乘框（表達兩座以上車站／站群間之轉乘關係） */
+export interface TransferFrame {
+  id: string;
+  targetIds: string[];
+  frameType: TransferFrameType;
+  padding: number;
+  strokeColor: string;
+  fillColor: string;
+  sharedLabel: boolean;
+  label?: StationLabel;
+}
+
+/** 全域地圖風格預設集 */
+export type MapThemePreset = 'taipei' | 'tokyo' | 'mtr' | 'minimal';
+
+/** 專案全域設定 */
+export interface MapSettings {
+  projectName: string;
+  backgroundColor: string;
+  /** 是否顯示網格參考線（可隨時開關） */
+  showGrid: boolean;
+  /** 參考線樣式（細格線／交叉點） */
+  gridStyle: Exclude<GridDisplayMode, 'none'>;
+  /** 預設路徑轉彎圓角半徑（單位：格） */
+  cornerRadius: number;
+  /** 是否全域顯示副站名（英文／外語） */
+  showSubNames: boolean;
+  /** 平移整段線路時是否自動帶動線上車站與交會支線 */
+  moveStationsWithLine: boolean;
+  themePreset: MapThemePreset;
+}
+
+/** 完整可序列化之 RailPainter 專案資料 */
+export interface ProjectData {
+  version: number;
+  settings: MapSettings;
+  lines: Record<string, RailLine>;
+  paths: Record<string, RailPath>;
+  stations: Record<string, Station>;
+  stationGroups: Record<string, StationGroup>;
+  transferFrames: Record<string, TransferFrame>;
+}
+
+/** 編輯器主要工具 */
+export type EditorTool =
+  | 'select'
+  | 'draw-line'
+  | 'station'
+  | 'delete-span'
+  | 'eraser'
+  | 'merge'
+  | 'transfer-frame';
+
+/** 畫布視角變換（以螢幕像素位移＋縮放倍率描述） */
+export interface Viewport {
+  /** SVG 原點 (0, 0) 位於視口中之 X 像素偏移 */
+  offsetX: number;
+  /** SVG 原點 (0, 0) 位於視口中之 Y 像素偏移 */
+  offsetY: number;
+  /** 縮放倍率（1.0 = 100%） */
+  zoom: number;
+}
+
+/** 目前選取狀態 */
+export interface SelectionState {
+  pathIds: string[];
+  stationIds: string[];
+  groupIds: string[];
+  transferFrameIds: string[];
+}

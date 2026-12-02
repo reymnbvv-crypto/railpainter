@@ -1,0 +1,22 @@
+# 依賴與建置產物
+node_modules
+dist
+dist-ssr
+*.local
+
+# 編輯器與系統雜項
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# 日誌檔
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
