@@ -41,7 +41,9 @@ const EditorWorkspace: React.FC = () => {
     zoomAt,
     centerOrigin,
     deletePath,
-    deleteStation,
+    deleteStations,
+    deleteStationGroup,
+    deleteTransferFrame,
   } = useEditorStore();
 
   const handleZoomByFactor = useCallback(
@@ -90,11 +92,23 @@ const EditorWorkspace: React.FC = () => {
         return;
       }
 
-      // 選取模式下按 Delete 刪除目前選中之車站或路徑
+      // 選取模式下按 Delete 刪除目前選中之轉乘框、合併站群、車站或路徑
       if (e.key === 'Delete' && state.activeTool === 'select') {
+        if (state.selection.transferFrameIds.length > 0) {
+          e.preventDefault();
+          state.selection.transferFrameIds.forEach((fid) =>
+            deleteTransferFrame(fid)
+          );
+          return;
+        }
+        if (state.selection.groupIds.length > 0) {
+          e.preventDefault();
+          state.selection.groupIds.forEach((gid) => deleteStationGroup(gid));
+          return;
+        }
         if (state.selection.stationIds.length > 0) {
           e.preventDefault();
-          state.selection.stationIds.forEach((sid) => deleteStation(sid));
+          deleteStations(state.selection.stationIds);
           return;
         }
         if (state.selection.pathIds.length > 0) {
@@ -163,8 +177,12 @@ const EditorWorkspace: React.FC = () => {
     state.activeTool,
     state.selection.pathIds,
     state.selection.stationIds,
+    state.selection.groupIds,
+    state.selection.transferFrameIds,
     deletePath,
-    deleteStation,
+    deleteStations,
+    deleteStationGroup,
+    deleteTransferFrame,
   ]);
 
   return (

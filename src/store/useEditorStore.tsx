@@ -18,11 +18,23 @@ import type {
   SegmentOverride,
   SelectionState,
   Station,
+  StationGroup,
   StationLabel,
   StationVisualStyle,
+  TransferFrame,
+  TransferFrameType,
   Viewport,
 } from '../types/map';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
+import {
+  applyCreateTransferFrame,
+  applyDeleteStationGroup,
+  applyDeleteStationWithCleanup,
+  applyDeleteTransferFrame,
+  applyMergeStations,
+  applyUnmergeStationGroup,
+  expandStationIdsWithGroups,
+} from '../utils/groupGeometry';
 import { pointsEqual } from '../utils/octilinear';
 import {
   applyCommitDrawnPath,
@@ -57,6 +69,8 @@ interface EditorState {
   activeLineId: string;
   /** 放置車站工具目前選用之預設 1×1 樣式 */
   defaultStationStyle: StationVisualStyle;
+  /** 轉乘框工具目前選用之預設樣式 */
+  defaultTransferFrameType: TransferFrameType;
   /** 工具列選擇的吸附步進（1.0 整格 或 0.5 半格） */
   snapStep: GridSnapStep;
   /** 是否正按住 Alt 鍵（暫時反向切換整格／半格） */
@@ -76,6 +90,14 @@ type EditorAction =
       nextActiveLineId?: string;
       nextSelection?: SelectionState;
     }
+  | { type: 'MERGE_STATIONS'; stationIds: string[] }
+  | { type: 'UNMERGE_STATION_GROUP'; groupId: string }
+  | {
+      type: 'CREATE_TRANSFER_FRAME';
+      targetIds: string[];
+      frameType?: TransferFrameType;
+      sharedLabel?: boolean;
+    }
   | { type: 'SET_PROJECT_SILENT'; updater: (prev: ProjectData) => ProjectData }
   | { type: 'PUSH_HISTORY_SNAPSHOT'; snapshot: ProjectData }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
@@ -85,6 +107,7 @@ type EditorAction =
   | { type: 'SET_TOOL'; tool: EditorTool }
   | { type: 'SET_ACTIVE_LINE'; lineId: string }
   | { type: 'SET_DEFAULT_STATION_STYLE'; style: StationVisualStyle }
+  | { type: 'SET_DEFAULT_TRANSFER_FRAME_TYPE'; frameType: TransferFrameType }
   | { type: 'SET_SNAP_STEP'; step: GridSnapStep }
   | { type: 'SET_ALT_PRESSED'; pressed: boolean }
   | { type: 'SET_SPACE_PRESSED'; pressed: boolean }
@@ -105,6 +128,7 @@ function createInitialState(): EditorState {
     activeTool: 'select',
     activeLineId: firstLineId,
     defaultStationStyle: 'circle-line',
+    defaultTransferFrameType: 'box-dashed',
     snapStep: 1,
     altPressed: false,
     spacePressed: false,
@@ -135,6 +159,64 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         future: [],
         activeLineId: nextActiveLineId,
         selection: action.nextSelection ?? state.selection,
+      };
+    }
+
+    case 'MERGE_STATIONS': {
+      const { project: nextProject, groupId } = applyMergeStations(
+        state.project,
+        action.stationIds
+      );
+      if (!groupId || nextProject === state.project) return state;
+      return {
+        ...state,
+        project: nextProject,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        selection: {
+          ...EMPTY_SELECTION,
+          groupIds: [groupId],
+        },
+      };
+    }
+
+    case 'UNMERGE_STATION_GROUP': {
+      const { project: nextProject, stationIds } = applyUnmergeStationGroup(
+        state.project,
+        action.groupId
+      );
+      if (nextProject === state.project) return state;
+      return {
+        ...state,
+        project: nextProject,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        selection: {
+          ...EMPTY_SELECTION,
+          stationIds,
+        },
+      };
+    }
+
+    case 'CREATE_TRANSFER_FRAME': {
+      const { project: nextProject, frameId } = applyCreateTransferFrame(
+        state.project,
+        action.targetIds,
+        {
+          frameType: action.frameType ?? state.defaultTransferFrameType,
+          sharedLabel: action.sharedLabel,
+        }
+      );
+      if (!frameId || nextProject === state.project) return state;
+      return {
+        ...state,
+        project: nextProject,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        selection: {
+          ...EMPTY_SELECTION,
+          transferFrameIds: [frameId],
+        },
       };
     }
 
@@ -227,14 +309,57 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       };
     }
 
-    case 'SET_TOOL':
-      return { ...state, activeTool: action.tool };
+    case 'SET_TOOL': {
+      if (action.tool === state.activeTool) return state;
+      let nextSelection = state.selection;
+      if (action.tool === 'merge') {
+        // 切入合併車站工具時，保留既有已選車站並展開既有站群成員
+        const seededIds = [
+          ...state.selection.stationIds,
+          ...state.selection.groupIds.flatMap(
+            (gid) => state.project.stationGroups[gid]?.stationIds ?? []
+          ),
+        ];
+        nextSelection = {
+          ...EMPTY_SELECTION,
+          stationIds: expandStationIdsWithGroups(seededIds, state.project),
+        };
+      } else if (action.tool === 'transfer-frame') {
+        // 切入轉乘框工具時，將既有選中車站正規化為獨立站與合併站群目標
+        const nextGroupSet = new Set(
+          state.selection.groupIds.filter((gid) =>
+            Boolean(state.project.stationGroups[gid])
+          )
+        );
+        const nextStationSet = new Set<string>();
+        for (const sid of state.selection.stationIds) {
+          const st = state.project.stations[sid];
+          if (!st) continue;
+          if (st.groupId && state.project.stationGroups[st.groupId]) {
+            nextGroupSet.add(st.groupId);
+          } else {
+            nextStationSet.add(st.id);
+          }
+        }
+        nextSelection = {
+          ...EMPTY_SELECTION,
+          stationIds: Array.from(nextStationSet),
+          groupIds: Array.from(nextGroupSet),
+        };
+      } else if (action.tool !== 'select') {
+        nextSelection = EMPTY_SELECTION;
+      }
+      return { ...state, activeTool: action.tool, selection: nextSelection };
+    }
 
     case 'SET_ACTIVE_LINE':
       return { ...state, activeLineId: action.lineId };
 
     case 'SET_DEFAULT_STATION_STYLE':
       return { ...state, defaultStationStyle: action.style };
+
+    case 'SET_DEFAULT_TRANSFER_FRAME_TYPE':
+      return { ...state, defaultTransferFrameType: action.frameType };
 
     case 'SET_SNAP_STEP':
       return { ...state, snapStep: action.step };
@@ -341,7 +466,38 @@ export interface EditorContextValue {
     recordHistory?: boolean
   ) => void;
   deleteStation: (stationId: string) => void;
+  deleteStations: (stationIds: string[]) => void;
   deleteStationSpan: (span: StationSpanHit) => void;
+  /** 合併車站（雙連／多連站）與轉乘框 */
+  mergeStations: (stationIds: string[]) => void;
+  unmergeStationGroup: (groupId: string) => void;
+  updateStationGroup: (
+    groupId: string,
+    patch: Partial<StationGroup>,
+    recordHistory?: boolean
+  ) => void;
+  updateStationGroupLabel: (
+    groupId: string,
+    labelPatch: Partial<StationLabel>,
+    recordHistory?: boolean
+  ) => void;
+  deleteStationGroup: (groupId: string) => void;
+  setDefaultTransferFrameType: (frameType: TransferFrameType) => void;
+  createTransferFrame: (
+    targetIds: string[],
+    options?: { frameType?: TransferFrameType; sharedLabel?: boolean }
+  ) => void;
+  updateTransferFrame: (
+    frameId: string,
+    patch: Partial<TransferFrame>,
+    recordHistory?: boolean
+  ) => void;
+  updateTransferFrameLabel: (
+    frameId: string,
+    labelPatch: Partial<StationLabel>,
+    recordHistory?: boolean
+  ) => void;
+  deleteTransferFrame: (frameId: string) => void;
   loadShowcase: () => void;
   clearCanvasPaths: () => void;
   undo: () => void;
@@ -774,15 +930,20 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     dispatch({
       type: 'COMMIT_PROJECT',
       nextSelection: EMPTY_SELECTION,
-      updater: (prev) => {
-        if (!prev.stations[stationId]) return prev;
-        const nextStations = { ...prev.stations };
-        delete nextStations[stationId];
-        return {
-          ...prev,
-          stations: nextStations,
-        };
-      },
+      updater: (prev) => applyDeleteStationWithCleanup(prev, stationId),
+    });
+  }, []);
+
+  const deleteStations = useCallback((stationIds: string[]) => {
+    if (stationIds.length === 0) return;
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) =>
+        stationIds.reduce(
+          (acc, sid) => applyDeleteStationWithCleanup(acc, sid),
+          prev
+        ),
     });
   }, []);
 
@@ -791,6 +952,154 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       type: 'COMMIT_PROJECT',
       nextSelection: EMPTY_SELECTION,
       updater: (prev) => applyDeleteStationSpan(prev, span),
+    });
+  }, []);
+
+  const mergeStations = useCallback((stationIds: string[]) => {
+    dispatch({ type: 'MERGE_STATIONS', stationIds });
+  }, []);
+
+  const unmergeStationGroup = useCallback((groupId: string) => {
+    dispatch({ type: 'UNMERGE_STATION_GROUP', groupId });
+  }, []);
+
+  const updateStationGroup = useCallback(
+    (groupId: string, patch: Partial<StationGroup>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.stationGroups[groupId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          stationGroups: {
+            ...prev.stationGroups,
+            [groupId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const updateStationGroupLabel = useCallback(
+    (
+      groupId: string,
+      labelPatch: Partial<StationLabel>,
+      recordHistory = true
+    ) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.stationGroups[groupId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          stationGroups: {
+            ...prev.stationGroups,
+            [groupId]: {
+              ...target,
+              label: { ...target.label, ...labelPatch },
+            },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const deleteStationGroup = useCallback((groupId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => applyDeleteStationGroup(prev, groupId),
+    });
+  }, []);
+
+  const setDefaultTransferFrameType = useCallback(
+    (frameType: TransferFrameType) =>
+      dispatch({ type: 'SET_DEFAULT_TRANSFER_FRAME_TYPE', frameType }),
+    []
+  );
+
+  const createTransferFrame = useCallback(
+    (
+      targetIds: string[],
+      options?: { frameType?: TransferFrameType; sharedLabel?: boolean }
+    ) => {
+      dispatch({
+        type: 'CREATE_TRANSFER_FRAME',
+        targetIds,
+        frameType: options?.frameType,
+        sharedLabel: options?.sharedLabel,
+      });
+    },
+    []
+  );
+
+  const updateTransferFrame = useCallback(
+    (frameId: string, patch: Partial<TransferFrame>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.transferFrames[frameId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          transferFrames: {
+            ...prev.transferFrames,
+            [frameId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const updateTransferFrameLabel = useCallback(
+    (
+      frameId: string,
+      labelPatch: Partial<StationLabel>,
+      recordHistory = true
+    ) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.transferFrames[frameId];
+        if (!target) return prev;
+        const baseLabel = target.label ?? createDefaultLabel('轉乘站');
+        return {
+          ...prev,
+          transferFrames: {
+            ...prev.transferFrames,
+            [frameId]: {
+              ...target,
+              label: { ...baseLabel, ...labelPatch },
+            },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const deleteTransferFrame = useCallback((frameId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => applyDeleteTransferFrame(prev, frameId),
     });
   }, []);
 
@@ -804,6 +1113,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         lines: createStarterLines(),
         paths: createShowcasePaths(),
         stations: createShowcaseStations(),
+        stationGroups: {},
+        transferFrames: {},
       }),
     });
   }, []);
@@ -905,7 +1216,18 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateStation,
       updateStationLabel,
       deleteStation,
+      deleteStations,
       deleteStationSpan,
+      mergeStations,
+      unmergeStationGroup,
+      updateStationGroup,
+      updateStationGroupLabel,
+      deleteStationGroup,
+      setDefaultTransferFrameType,
+      createTransferFrame,
+      updateTransferFrame,
+      updateTransferFrameLabel,
+      deleteTransferFrame,
       loadShowcase,
       clearCanvasPaths,
       undo,
@@ -949,7 +1271,18 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateStation,
       updateStationLabel,
       deleteStation,
+      deleteStations,
       deleteStationSpan,
+      mergeStations,
+      unmergeStationGroup,
+      updateStationGroup,
+      updateStationGroupLabel,
+      deleteStationGroup,
+      setDefaultTransferFrameType,
+      createTransferFrame,
+      updateTransferFrame,
+      updateTransferFrameLabel,
+      deleteTransferFrame,
       loadShowcase,
       clearCanvasPaths,
       undo,

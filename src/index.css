@@ -431,13 +431,17 @@ select {
   gap: 8px;
   padding: 6px 11px;
   border-radius: 999px;
-  background: hsla(0, 0%, 100%, 0.9);
+  background: hsla(0, 0%, 100%, 0.92);
   backdrop-filter: blur(8px);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
   font-size: 12px;
   color: var(--ink-secondary);
   pointer-events: none;
+}
+
+.canvas-floating-pill.is-interactive {
+  pointer-events: auto;
 }
 
 .canvas-floating-pill .pill-dot {
@@ -450,6 +454,47 @@ select {
 .canvas-floating-pill .pill-strong {
   font-weight: 600;
   color: var(--ink);
+}
+
+.pill-action-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pill-action-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+
+.pill-action-btn.is-teal {
+  background: #0d9488;
+  border-color: #0d9488;
+  color: #ffffff;
+}
+
+.pill-action-btn.is-teal:hover {
+  background: #0f766e;
+  border-color: #0f766e;
+}
+
+.pill-action-btn.is-violet {
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #ffffff;
+}
+
+.pill-action-btn.is-violet:hover {
+  background: #6d28d9;
+  border-color: #6d28d9;
 }
 
 /* 右下角浮動快速縮放與網格鈕 */
@@ -1096,10 +1141,62 @@ select {
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
-.secondary-btn:hover {
+.secondary-btn:hover:not(:disabled) {
   background: var(--bg-subtle);
   color: var(--ink);
   border-color: var(--border-strong);
+}
+
+.secondary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.primary-full-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.primary-full-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.primary-full-btn.is-teal {
+  background: #0d9488;
+  border-color: #0d9488;
+}
+
+.primary-full-btn.is-teal:hover:not(:disabled) {
+  background: #0f766e;
+  border-color: #0f766e;
+}
+
+.primary-full-btn.is-violet {
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+.primary-full-btn.is-violet:hover:not(:disabled) {
+  background: #6d28d9;
+  border-color: #6d28d9;
+}
+
+.primary-full-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .context-card {
@@ -1107,6 +1204,16 @@ select {
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-md);
   padding: 10px !important;
+}
+
+.context-card.is-teal-card {
+  background: hsl(172, 55%, 97%);
+  border-color: hsl(172, 55%, 78%);
+}
+
+.context-card.is-violet-card {
+  background: hsl(262, 65%, 98%);
+  border-color: hsl(262, 60%, 82%);
 }
 
 .chip-row {

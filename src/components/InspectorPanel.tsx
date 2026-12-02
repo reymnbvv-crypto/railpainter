@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Combine,
   Copy,
   Eye,
   EyeOff,
   Plus,
   Sparkles,
   Trash2,
+  Ungroup,
 } from 'lucide-react';
 import {
   RAILWAY_STRIPE_PRESETS,
@@ -21,10 +23,24 @@ import type {
   LineVisualStyle,
   LineWidthScale,
   RailLine,
+  StationGroupInnerStyle,
   StationRole,
   StationVisualStyle,
 } from '../types/map';
+import {
+  getStationGroupMembers,
+  isCollinearPoints,
+} from '../utils/groupGeometry';
 import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
+
+const GROUP_INNER_STYLE_OPTIONS: {
+  value: StationGroupInnerStyle;
+  label: string;
+}[] = [
+  { value: 'clean-white', label: '純白大膠囊' },
+  { value: 'show-dots', label: '路線色點' },
+  { value: 'show-badges', label: '編號徽章' },
+];
 
 const STATION_STYLE_OPTIONS: { value: StationVisualStyle; label: string }[] = [
   { value: 'circle-line', label: '白底線色框' },
@@ -157,6 +173,12 @@ export const InspectorPanel: React.FC = () => {
     updateStation,
     updateStationLabel,
     deleteStation,
+    mergeStations,
+    unmergeStationGroup,
+    updateStationGroup,
+    updateStationGroupLabel,
+    deleteStationGroup,
+    clearSelection,
     loadShowcase,
     clearCanvasPaths,
   } = useEditorStore();
@@ -164,18 +186,59 @@ export const InspectorPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'lines' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
 
-  const { settings, lines, paths, stations } = state.project;
+  const { settings, lines, paths, stations, stationGroups } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
 
+  const isMultiToolActive =
+    state.activeTool === 'merge' || state.activeTool === 'transfer-frame';
+
   const selectedStation =
-    state.selection.stationIds.length === 1
+    !isMultiToolActive &&
+    state.selection.stationIds.length === 1 &&
+    state.selection.groupIds.length === 0
       ? stations[state.selection.stationIds[0]] ?? null
       : null;
   const selectedStationPassingLines = selectedStation
     ? getLinesPassingThroughPoint(selectedStation, paths, lines)
     : [];
+
+  const selectedGroup =
+    state.selection.groupIds.length === 1 && state.selection.stationIds.length === 0
+      ? stationGroups[state.selection.groupIds[0]] ?? null
+      : null;
+  const selectedGroupMembers = selectedGroup
+    ? getStationGroupMembers(selectedGroup, stations)
+    : [];
+  const selectedGroupIsPill = selectedGroup
+    ? selectedGroup.shapeMode === 'auto-pill' &&
+      isCollinearPoints(selectedGroupMembers)
+    : false;
+  const selectedGroupPassingLines = (() => {
+    if (!selectedGroup) return [];
+    const seen = new Map<string, RailLine>();
+    for (const member of selectedGroupMembers) {
+      for (const l of getLinesPassingThroughPoint(member, paths, lines)) {
+        seen.set(l.id, l);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => b.zIndex - a.zIndex);
+  })();
+
+  // 選取模式 (V) 下多選車站／站群時，計算可供合併的車站清單
+  const multiSelectStationIds = (() => {
+    if (state.activeTool !== 'select') return [];
+    const totalEntities =
+      state.selection.stationIds.length + state.selection.groupIds.length;
+    if (totalEntities < 2) return [];
+    return [
+      ...state.selection.stationIds,
+      ...state.selection.groupIds.flatMap(
+        (gid) => stationGroups[gid]?.stationIds ?? []
+      ),
+    ];
+  })();
 
   const selectedPath =
     state.selection.pathIds.length === 1
@@ -234,6 +297,245 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
+            {/* 0M. 合併車站工具 (M) 專屬操作卡片 */}
+            {state.activeTool === 'merge' && (
+              <section className="panel-section context-card is-teal-card">
+                <div className="panel-heading">
+                  <span>
+                    合併車站工具（M）· 已選 {state.selection.stationIds.length} 站
+                  </span>
+                </div>
+
+                {state.selection.stationIds.length > 0 ? (
+                  <div className="chip-row">
+                    {state.selection.stationIds.map((sid) => {
+                      const st = stations[sid];
+                      if (!st) return null;
+                      return (
+                        <span key={sid} className="mini-chip is-active">
+                          {st.label.name || st.badgeCode || '車站'}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="micro-tip">
+                    在畫布上逐一點選或拖曳拉出矩形框選 2 座以上車站（含既有合併站群），即可合併為平滑膠囊或純向量聯集多連站。
+                  </div>
+                )}
+
+                <div className="demo-actions-row">
+                  <button
+                    id="btn-panel-confirm-merge"
+                    type="button"
+                    className="primary-full-btn is-teal"
+                    disabled={state.selection.stationIds.length < 2}
+                    onClick={() => mergeStations(state.selection.stationIds)}
+                  >
+                    <Combine size={13} />
+                    <span>確認合併 (Enter)</span>
+                  </button>
+                  <button
+                    id="btn-panel-clear-merge"
+                    type="button"
+                    className="secondary-btn"
+                    disabled={state.selection.stationIds.length === 0}
+                    onClick={clearSelection}
+                  >
+                    <span>清除選取 (Esc)</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* 0V-Multi. 選取模式下多選車站／站群（Shift 點選或框選）快捷合併卡片 */}
+            {multiSelectStationIds.length >= 2 && (
+              <section className="panel-section context-card is-teal-card">
+                <div className="panel-heading">
+                  <span>
+                    已多選 {state.selection.stationIds.length + state.selection.groupIds.length}{' '}
+                    個車站項目
+                  </span>
+                </div>
+                <button
+                  id="btn-multiselect-merge"
+                  type="button"
+                  className="primary-full-btn is-teal"
+                  onClick={() => mergeStations(multiSelectStationIds)}
+                >
+                  <Combine size={13} />
+                  <span>合併為多連站（{multiSelectStationIds.length} 站）</span>
+                </button>
+                <div className="micro-tip">
+                  按住 Shift 點選或拖曳空白區框選多個車站即可快速合併；按 Delete 可批次刪除。
+                </div>
+              </section>
+            )}
+
+            {/* 0G. 選中單一合併車站（StationGroup）編輯卡片 */}
+            {selectedGroup && (
+              <section className="panel-section context-card">
+                <div className="panel-heading">
+                  <span>
+                    合併車站（{selectedGroupMembers.length} 連站 ·{' '}
+                    {selectedGroupIsPill ? '平滑膠囊' : '純向量聯集'}）
+                  </span>
+                  <button
+                    type="button"
+                    className="row-icon-btn is-danger"
+                    title="刪除此合併站群與其成員車站 (Delete)"
+                    onClick={() => deleteStationGroup(selectedGroup.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {/* 自動彙整經過該合併站的所有路線 */}
+                <div className="chip-row">
+                  {selectedGroupPassingLines.length > 0 ? (
+                    selectedGroupPassingLines.map((l) => (
+                      <span
+                        key={l.id}
+                        className="line-code-chip"
+                        style={{ backgroundColor: l.color }}
+                      >
+                        {l.code} {l.name.split('（')[0]}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="micro-tip">多連獨立站（尚未壓於路線上）</span>
+                  )}
+                </div>
+
+                {/* 共用站名 */}
+                <label className="stacked-field">
+                  <span>共用車站名稱</span>
+                  <input
+                    id="input-group-name"
+                    type="text"
+                    className="text-input"
+                    value={selectedGroup.label.name}
+                    onChange={(e) =>
+                      updateStationGroupLabel(
+                        selectedGroup.id,
+                        { name: e.target.value },
+                        false
+                      )
+                    }
+                  />
+                </label>
+
+                {/* 內部呈現三樣式 */}
+                <div className="stacked-field">
+                  <span>膠囊內部樣式</span>
+                  <div className="chip-row">
+                    {GROUP_INNER_STYLE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedGroup.innerStyle === opt.value ? 'is-active' : ''
+                        }`}
+                        onClick={() =>
+                          updateStationGroup(
+                            selectedGroup.id,
+                            { innerStyle: opt.value },
+                            true
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 外框色／底色 ＋ 共用站名 8 方位 */}
+                <div className="station-role-anchor-row">
+                  <div className="dual-color-row" style={{ flex: 1 }}>
+                    <label className="field-row">
+                      <span className="field-label">外框色</span>
+                      <span className="color-input-btn">
+                        <input
+                          type="color"
+                          value={selectedGroup.borderColor}
+                          onChange={(e) =>
+                            updateStationGroup(
+                              selectedGroup.id,
+                              { borderColor: e.target.value },
+                              false
+                            )
+                          }
+                        />
+                        <span>{selectedGroup.borderColor.toUpperCase()}</span>
+                      </span>
+                    </label>
+                    <label className="field-row">
+                      <span className="field-label">底色</span>
+                      <span className="color-input-btn">
+                        <input
+                          type="color"
+                          value={selectedGroup.fillColor}
+                          onChange={(e) =>
+                            updateStationGroup(
+                              selectedGroup.id,
+                              { fillColor: e.target.value },
+                              false
+                            )
+                          }
+                        />
+                        <span>{selectedGroup.fillColor.toUpperCase()}</span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="stacked-field">
+                    <span>站名方位</span>
+                    <div className="anchor-pad" role="group" aria-label="合併站名 8 方位">
+                      {ANCHOR_GRID.map((dir, i) =>
+                        dir ? (
+                          <button
+                            key={`grp-${dir}`}
+                            type="button"
+                            className={`anchor-cell ${
+                              selectedGroup.label.anchor === dir ? 'is-active' : ''
+                            }`}
+                            title={`站名置於 ${dir}`}
+                            onClick={() =>
+                              updateStationGroupLabel(
+                                selectedGroup.id,
+                                { anchor: dir },
+                                true
+                              )
+                            }
+                          >
+                            {ANCHOR_ARROWS[dir]}
+                          </button>
+                        ) : (
+                          <span key={`grp-center-${i}`} className="anchor-center" />
+                        )
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  id="btn-unmerge-group"
+                  type="button"
+                  className="secondary-btn"
+                  style={{ width: '100%' }}
+                  onClick={() => unmergeStationGroup(selectedGroup.id)}
+                >
+                  <Ungroup size={13} />
+                  <span>取消合併（拆回 {selectedGroupMembers.length} 座單站）</span>
+                </button>
+
+                <div className="micro-tip">
+                  在選取模式下可直接拖曳整組膠囊平移；若用橡皮擦點擊內部單站，剩餘少於 2 站時會自動拆回單站。
+                </div>
+              </section>
+            )}
+
             {/* 0A. 選中單一車站時顯示車站編輯卡片 */}
             {selectedStation && (
               <section className="panel-section context-card">

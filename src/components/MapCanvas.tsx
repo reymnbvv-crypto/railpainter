@@ -10,6 +10,11 @@ import {
   snapPoint,
 } from '../utils/grid';
 import {
+  applyMoveStationGroup,
+  expandStationIdsWithGroups,
+  getStationsInGridRect,
+} from '../utils/groupGeometry';
+import {
   computeOctilinearRoute,
   findNearestPathSegment,
   findSameLineAttachment,
@@ -69,6 +74,13 @@ type DragSession =
       stationId: string;
       baseProject: ProjectData;
       moved: boolean;
+    }
+  | {
+      kind: 'group';
+      groupId: string;
+      startGrid: GridPoint;
+      baseProject: ProjectData;
+      moved: boolean;
     };
 
 export const MapCanvas: React.FC<MapCanvasProps> = ({
@@ -94,6 +106,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     placeStation,
     deleteStation,
     deleteStationSpan,
+    mergeStations,
   } = useEditorStore();
 
   const {
@@ -105,7 +118,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     cursorGrid,
     selection,
   } = state;
-  const { settings, lines, paths, stations } = state.project;
+  const { settings, lines, paths, stations, stationGroups, transferFrames } =
+    state.project;
   const activeLine = lines[activeLineId];
 
   const [isPanning, setIsPanning] = useState(false);
@@ -140,6 +154,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   // 「站間線路刪除工具 (X)」懸停區間預覽
   const [spanHover, setSpanHover] = useState<StationSpanHit | null>(null);
 
+  // 矩形框選狀態（供合併車站 M、轉乘框 T 與選取 V 拖曳框選多站使用）
+  const [marqueeBox, setMarqueeBox] = useState<{
+    start: GridPoint;
+    current: GridPoint;
+  } | null>(null);
+  const marqueeRef = useRef<{
+    start: GridPoint;
+    current: GridPoint;
+    additive: boolean;
+    moved: boolean;
+  } | null>(null);
+
   // 切換工具或作用中路線時重置各工具暫態預覽
   useEffect(() => {
     setDraftPoints([]);
@@ -149,6 +175,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setHoveredEraseStationId(null);
     setStationSnapPreview(null);
     setSpanHover(null);
+    setMarqueeBox(null);
+    marqueeRef.current = null;
   }, [activeTool, activeLineId]);
 
   // 首次掛載時自動將邏輯原點 (0, 0) 置中於畫布視口
@@ -216,6 +244,30 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => window.removeEventListener('keydown', handleDraftKey);
   }, [activeTool, draftPoints, activeLineId, commitDrawnPath]);
 
+  // 合併車站工具 (M) 專屬快捷鍵：Enter 確認合併、Esc 清除候選
+  useEffect(() => {
+    if (activeTool !== 'merge') return;
+
+    const handleMergeKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      if (e.key === 'Enter' && selection.stationIds.length >= 2) {
+        e.preventDefault();
+        mergeStations(selection.stationIds);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        clearSelection();
+      }
+    };
+
+    window.addEventListener('keydown', handleMergeKey);
+    return () => window.removeEventListener('keydown', handleMergeKey);
+  }, [activeTool, selection.stationIds, mergeStations, clearSelection]);
+
   const getGridCoordsFromClient = useCallback(
     (clientX: number, clientY: number) => {
       const el = canvasContainerRef.current;
@@ -234,12 +286,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     [canvasContainerRef, viewport, effectiveSnapStep]
   );
 
-  // 車站點擊／拖曳處理
+  // 獨立車站（及橡皮擦模式下之群組成員槽）點擊／拖曳處理
   const handleStationPointerDown = useCallback(
     (stationId: string, e: React.PointerEvent<SVGGElement>) => {
       if (spacePressed || e.button !== 0) return;
 
-      // 橡皮擦模式：直接移除該車站（不影響底層路線）
+      // 橡皮擦模式：直接移除該車站（若為站群成員且剩 < 2 站將自動解散站群）
       if (activeTool === 'eraser') {
         e.stopPropagation();
         deleteStation(stationId);
@@ -247,9 +299,48 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         return;
       }
 
-      // 選取模式：選中車站並支援沿線磁吸滑動（按住 Shift 可自由脫離路線）
+      // 合併車站工具 (M)：點擊切換勾選狀態
+      if (activeTool === 'merge') {
+        e.stopPropagation();
+        const currentSet = new Set(selection.stationIds);
+        if (currentSet.has(stationId)) {
+          currentSet.delete(stationId);
+        } else {
+          currentSet.add(stationId);
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: expandStationIdsWithGroups(
+            Array.from(currentSet),
+            state.project
+          ),
+          groupIds: [],
+          transferFrameIds: [],
+        });
+        return;
+      }
+
+      // 選取模式：支援 Shift 多選車站，或單擊並沿線磁吸滑動（按住 Shift 拖曳脫離路線）
       if (activeTool === 'select') {
         e.stopPropagation();
+        if (e.shiftKey) {
+          const nextStationSet = new Set(selection.stationIds);
+          if (nextStationSet.has(stationId)) {
+            nextStationSet.delete(stationId);
+          } else {
+            nextStationSet.add(stationId);
+          }
+          setSelection({
+            pathIds: [],
+            selectedSegmentIndex: null,
+            stationIds: Array.from(nextStationSet),
+            groupIds: selection.groupIds,
+            transferFrameIds: [],
+          });
+          return;
+        }
+
         setSelection({
           pathIds: [],
           selectedSegmentIndex: null,
@@ -265,7 +356,96 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         };
       }
     },
-    [spacePressed, activeTool, deleteStation, setSelection, state.project]
+    [
+      spacePressed,
+      activeTool,
+      deleteStation,
+      selection.stationIds,
+      selection.groupIds,
+      setSelection,
+      state.project,
+    ]
+  );
+
+  // 合併站群點擊／整組拖曳處理
+  const handleGroupPointerDown = useCallback(
+    (groupId: string, e: React.PointerEvent<SVGGElement>) => {
+      if (spacePressed || e.button !== 0) return;
+      const group = stationGroups[groupId];
+      if (!group) return;
+
+      // 合併車站工具 (M)：點擊既有站群可一次加入／取消其全部成員以進行再合併
+      if (activeTool === 'merge') {
+        e.stopPropagation();
+        const currentSet = new Set(selection.stationIds);
+        const allSelected = group.stationIds.every((sid) => currentSet.has(sid));
+        if (allSelected) {
+          group.stationIds.forEach((sid) => currentSet.delete(sid));
+        } else {
+          group.stationIds.forEach((sid) => currentSet.add(sid));
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: expandStationIdsWithGroups(
+            Array.from(currentSet),
+            state.project
+          ),
+          groupIds: [],
+          transferFrameIds: [],
+        });
+        return;
+      }
+
+      // 選取模式：支援 Shift 多選或整組拖曳平移（原子 Undo）
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        if (e.shiftKey) {
+          const nextGroupSet = new Set(selection.groupIds);
+          if (nextGroupSet.has(groupId)) {
+            nextGroupSet.delete(groupId);
+          } else {
+            nextGroupSet.add(groupId);
+          }
+          setSelection({
+            pathIds: [],
+            selectedSegmentIndex: null,
+            stationIds: selection.stationIds,
+            groupIds: Array.from(nextGroupSet),
+            transferFrameIds: [],
+          });
+          return;
+        }
+
+        const coords = getGridCoordsFromClient(e.clientX, e.clientY);
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [groupId],
+          transferFrameIds: [],
+        });
+        if (coords) {
+          dragSessionRef.current = {
+            kind: 'group',
+            groupId,
+            startGrid: coords.snapped,
+            baseProject: state.project,
+            moved: false,
+          };
+        }
+      }
+    },
+    [
+      spacePressed,
+      stationGroups,
+      activeTool,
+      selection.stationIds,
+      selection.groupIds,
+      setSelection,
+      state.project,
+      getGridCoordsFromClient,
+    ]
   );
 
   // 路徑點選／拖曳處理
@@ -456,9 +636,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 5) 選取模式下點到空白畫布清除選取
-    if (activeTool === 'select') {
-      clearSelection();
+    // 5) 選取 (V)、合併 (M)、轉乘框 (T) 模式下點空白處啟動矩形框選
+    if (
+      activeTool === 'select' ||
+      activeTool === 'merge' ||
+      activeTool === 'transfer-frame'
+    ) {
+      e.preventDefault();
+      marqueeRef.current = {
+        start: coords.raw,
+        current: coords.raw,
+        additive:
+          e.shiftKey || activeTool === 'merge' || activeTool === 'transfer-frame',
+        moved: false,
+      };
     }
   };
 
@@ -474,7 +665,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const coords = getGridCoordsFromClient(e.clientX, e.clientY);
     if (!coords) return;
 
-    // 處理局部修改拖曳（頂點移動 / 整段平移 / 車站沿線滑動）
+    // 處理矩形框選拖曳
+    if (marqueeRef.current) {
+      const m = marqueeRef.current;
+      m.current = coords.raw;
+      if (
+        Math.abs(coords.raw.x - m.start.x) > 0.14 ||
+        Math.abs(coords.raw.y - m.start.y) > 0.14
+      ) {
+        m.moved = true;
+        setMarqueeBox({ start: m.start, current: m.current });
+      }
+      setCursorGrid(coords.snapped);
+      return;
+    }
+
+    // 處理局部修改拖曳（頂點移動 / 整段平移 / 車站沿線滑動 / 合併站群整組平移）
     if (dragSessionRef.current) {
       const session = dragSessionRef.current;
       if (session.kind === 'vertex') {
@@ -531,6 +737,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               },
             },
           }));
+        }
+      } else if (session.kind === 'group') {
+        // 整組拖曳合併站群（所有成員站同步平移，放開後寫入單步原子 Undo）
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyMoveStationGroup(
+            session.baseProject,
+            session.groupId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
         }
       }
       return;
@@ -606,7 +827,61 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 結束頂點／線段／車站拖曳並寫入單步原子 Undo 歷史
+    // 結束矩形框選
+    if (marqueeRef.current) {
+      const m = marqueeRef.current;
+      marqueeRef.current = null;
+      setMarqueeBox(null);
+
+      if (!m.moved) {
+        if (activeTool === 'select') {
+          clearSelection();
+        }
+        return;
+      }
+
+      const enclosedIds = getStationsInGridRect(stations, m.start, m.current);
+
+      if (activeTool === 'merge') {
+        const mergedCandidates = expandStationIdsWithGroups(
+          [...selection.stationIds, ...enclosedIds],
+          state.project
+        );
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: mergedCandidates,
+          groupIds: [],
+          transferFrameIds: [],
+        });
+        return;
+      }
+
+      if (activeTool === 'select') {
+        const nextStationSet = new Set(m.additive ? selection.stationIds : []);
+        const nextGroupSet = new Set(m.additive ? selection.groupIds : []);
+        for (const sid of enclosedIds) {
+          const st = stations[sid];
+          if (!st) continue;
+          if (st.groupId && stationGroups[st.groupId]) {
+            nextGroupSet.add(st.groupId);
+          } else {
+            nextStationSet.add(st.id);
+          }
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: Array.from(nextStationSet),
+          groupIds: Array.from(nextGroupSet),
+          transferFrameIds: [],
+        });
+        return;
+      }
+      return;
+    }
+
+    // 結束頂點／線段／車站／合併站群拖曳並寫入單步原子 Undo 歷史
     if (dragSessionRef.current) {
       const session = dragSessionRef.current;
       dragSessionRef.current = null;
@@ -954,14 +1229,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           {/* 第 4 層：車站與合併站層 */}
           <StationsLayer
             stations={stations}
+            stationGroups={stationGroups}
+            transferFrames={transferFrames}
             paths={paths}
             lines={lines}
             settings={settings}
             selectedStationIds={selection.stationIds}
+            selectedGroupIds={selection.groupIds}
+            selectionHighlightKind={
+              activeTool === 'merge'
+                ? 'merge'
+                : activeTool === 'transfer-frame'
+                  ? 'transfer'
+                  : 'select'
+            }
+            isEraserTool={activeTool === 'eraser'}
             hoveredEraseStationId={
               activeTool === 'eraser' ? hoveredEraseStationId : null
             }
             onStationPointerDown={handleStationPointerDown}
+            onGroupPointerDown={handleGroupPointerDown}
             onStationHover={
               activeTool === 'eraser' ? setHoveredEraseStationId : undefined
             }
@@ -975,6 +1262,40 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
           {/* 第 7 層：編輯互動覆蓋層 */}
           <g id="layer-overlay">
+            {/* 矩形框選預覽（選取 V / 合併 M / 轉乘框 T） */}
+            {marqueeBox && (() => {
+              const x1 = Math.min(marqueeBox.start.x, marqueeBox.current.x) * GRID_UNIT;
+              const y1 = Math.min(marqueeBox.start.y, marqueeBox.current.y) * GRID_UNIT;
+              const w = Math.abs(marqueeBox.current.x - marqueeBox.start.x) * GRID_UNIT;
+              const h = Math.abs(marqueeBox.current.y - marqueeBox.start.y) * GRID_UNIT;
+              const stroke =
+                activeTool === 'merge'
+                  ? '#0D9488'
+                  : activeTool === 'transfer-frame'
+                    ? '#7C3AED'
+                    : '#0E62C6';
+              const fill =
+                activeTool === 'merge'
+                  ? 'rgba(20, 184, 166, 0.14)'
+                  : activeTool === 'transfer-frame'
+                    ? 'rgba(124, 58, 237, 0.12)'
+                    : 'rgba(14, 98, 198, 0.1)';
+              return (
+                <rect
+                  x={x1}
+                  y={y1}
+                  width={w}
+                  height={h}
+                  rx={4 / viewport.zoom}
+                  fill={fill}
+                  stroke={stroke}
+                  strokeWidth={1.6 / viewport.zoom}
+                  strokeDasharray={`${5 / viewport.zoom} ${3 / viewport.zoom}`}
+                  pointerEvents="none"
+                />
+              );
+            })()}
+
             {/* 拉線工具即時預覽 */}
             {draftPreviewD && activeLine && (
               <g pointerEvents="none">
@@ -1221,23 +1542,63 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸或站間刪除區間 */}
-      <div className="canvas-floating-pill" aria-live="polite">
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、合併候選操作或站間刪除區間 */}
+      <div
+        className={`canvas-floating-pill ${
+          activeTool === 'merge' || activeTool === 'transfer-frame'
+            ? 'is-interactive'
+            : ''
+        }`}
+        aria-live="polite"
+      >
         <span
           className="pill-dot"
           style={{
             backgroundColor:
               activeTool === 'delete-span'
                 ? '#E11D48'
-                : activeTool === 'station' &&
-                    stationSnapPreview?.passingLines[0]
-                  ? stationSnapPreview.passingLines[0].color
-                  : activeLine?.color ?? '#0070BD',
+                : activeTool === 'merge'
+                  ? '#0D9488'
+                  : activeTool === 'transfer-frame'
+                    ? '#7C3AED'
+                    : activeTool === 'station' &&
+                        stationSnapPreview?.passingLines[0]
+                      ? stationSnapPreview.passingLines[0].color
+                      : activeLine?.color ?? '#0070BD',
           }}
         />
         <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
 
-        {activeTool === 'delete-span' ? (
+        {activeTool === 'merge' ? (
+          <>
+            <span>·</span>
+            <span>
+              {selection.stationIds.length > 0
+                ? `已選 ${selection.stationIds.length} 座車站`
+                : '點選或拖曳框選 2 座以上車站合併為多連站'}
+            </span>
+            {selection.stationIds.length >= 2 && (
+              <button
+                id="btn-hud-confirm-merge"
+                type="button"
+                className="pill-action-btn is-teal"
+                onClick={() => mergeStations(selection.stationIds)}
+              >
+                確認合併 (Enter)
+              </button>
+            )}
+            {selection.stationIds.length > 0 && (
+              <button
+                id="btn-hud-clear-merge"
+                type="button"
+                className="pill-action-btn"
+                onClick={clearSelection}
+              >
+                清除 (Esc)
+              </button>
+            )}
+          </>
+        ) : activeTool === 'delete-span' ? (
           <>
             <span>·</span>
             <span>
