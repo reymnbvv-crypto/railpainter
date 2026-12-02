@@ -1,0 +1,493 @@
+import { createDefaultLabel, createStarterLines } from '../data/presets';
+import type {
+  LabelAnchor,
+  LabelAuxIcon,
+  LabelOrientation,
+  LineVisualStyle,
+  LineWidthScale,
+  MapSettings,
+  MapThemePreset,
+  ProjectData,
+  RailLine,
+  RailPath,
+  Station,
+  StationGroup,
+  StationGroupInnerStyle,
+  StationLabel,
+  StationRole,
+  StationVisualStyle,
+  TransferFrame,
+  TransferFrameType,
+} from '../types/map';
+
+/** localStorage 自動暫存鍵名 */
+export const AUTOSAVE_STORAGE_KEY = 'railpainter_autosave_v1';
+
+const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB 防呆上限
+
+const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7];
+const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
+const VALID_STATION_STYLES: StationVisualStyle[] = [
+  'circle-black',
+  'circle-line',
+  'solid',
+  'rounded-square',
+  'badge',
+  'express-hollow',
+  'minor',
+];
+const VALID_STATION_ROLES: StationRole[] = ['normal', 'terminus', 'express'];
+const VALID_LABEL_ANCHORS: LabelAnchor[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const VALID_LABEL_ORIENTATIONS: LabelOrientation[] = [
+  'horizontal',
+  'vertical',
+  'diag-45',
+  'diag-neg45',
+];
+const VALID_LABEL_ICONS: LabelAuxIcon[] = ['airport', 'hsr', 'rail', 'ferry'];
+const VALID_GROUP_INNER_STYLES: StationGroupInnerStyle[] = [
+  'clean-white',
+  'show-dots',
+  'show-badges',
+];
+const VALID_TRANSFER_FRAME_TYPES: TransferFrameType[] = [
+  'box-solid',
+  'box-dashed',
+  'tinted-zone',
+  'connector-tube',
+  'connector-dashed',
+];
+const VALID_THEME_PRESETS: MapThemePreset[] = ['taipei', 'tokyo', 'mtr', 'minimal'];
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function normalizeLabel(raw: unknown, fallbackName = '新車站'): StationLabel {
+  const base = createDefaultLabel(fallbackName);
+  if (!isPlainObject(raw)) return base;
+
+  const anchor = VALID_LABEL_ANCHORS.includes(raw.anchor as LabelAnchor)
+    ? (raw.anchor as LabelAnchor)
+    : base.anchor;
+  const orientation = VALID_LABEL_ORIENTATIONS.includes(
+    raw.orientation as LabelOrientation
+  )
+    ? (raw.orientation as LabelOrientation)
+    : base.orientation;
+  const icons = Array.isArray(raw.icons)
+    ? raw.icons.filter((icon): icon is LabelAuxIcon =>
+        VALID_LABEL_ICONS.includes(icon as LabelAuxIcon)
+      )
+    : base.icons;
+
+  return {
+    name: typeof raw.name === 'string' ? raw.name : base.name,
+    subName: typeof raw.subName === 'string' ? raw.subName : base.subName,
+    showLineBadges:
+      typeof raw.showLineBadges === 'boolean'
+        ? raw.showLineBadges
+        : base.showLineBadges,
+    icons,
+    anchor,
+    offsetX: isFiniteNumber(raw.offsetX) ? raw.offsetX : base.offsetX,
+    offsetY: isFiniteNumber(raw.offsetY) ? raw.offsetY : base.offsetY,
+    orientation,
+    fontSize: isFiniteNumber(raw.fontSize)
+      ? Math.min(32, Math.max(8, raw.fontSize))
+      : base.fontSize,
+    bold: typeof raw.bold === 'boolean' ? raw.bold : base.bold,
+    haloEnabled:
+      typeof raw.haloEnabled === 'boolean' ? raw.haloEnabled : base.haloEnabled,
+    haloWidth: isFiniteNumber(raw.haloWidth)
+      ? Math.min(10, Math.max(0, raw.haloWidth))
+      : base.haloWidth,
+    visible: typeof raw.visible === 'boolean' ? raw.visible : base.visible,
+  };
+}
+
+/** 建立空白畫布專案（保留預設起始路線以便立即開畫，不含既有路徑與車站） */
+export function createBlankProject(): ProjectData {
+  return {
+    version: 1,
+    settings: {
+      projectName: '未命名軌道線網圖',
+      backgroundColor: '#FAFBFD',
+      showGrid: true,
+      gridStyle: 'lines',
+      cornerRadius: 0.75,
+      showSubNames: true,
+      moveStationsWithLine: true,
+      themePreset: 'taipei',
+    },
+    lines: createStarterLines(),
+    paths: {},
+    stations: {},
+    stationGroups: {},
+    transferFrames: {},
+  };
+}
+
+export type ProjectValidationResult =
+  | { ok: true; project: ProjectData }
+  | { ok: false; error: string };
+
+/**
+ * 驗證並正規化外部匯入或 localStorage 讀取的專案資料。
+ * 對缺漏之次要欄位自動補齊預設值，對核心結構錯誤回傳友善中文說明，避免介面崩潰。
+ */
+export function validateAndNormalizeProject(raw: unknown): ProjectValidationResult {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: '專案檔格式無效：根節點必須為 JSON 物件。' };
+  }
+
+  if (!isFiniteNumber(raw.version)) {
+    return { ok: false, error: '專案檔缺少有效的 version 版本欄位。' };
+  }
+  if (raw.version < 1 || raw.version > 2) {
+    return {
+      ok: false,
+      error: `不支援的專案檔版本 (v${raw.version})，請使用 RailPainter V1 相容檔案。`,
+    };
+  }
+
+  if (!isPlainObject(raw.settings)) {
+    return { ok: false, error: '專案檔缺少有效的 settings 全域設定欄位。' };
+  }
+  if (!isPlainObject(raw.lines)) {
+    return { ok: false, error: '專案檔缺少有效的 lines 路線資料。' };
+  }
+  if (!isPlainObject(raw.paths)) {
+    return { ok: false, error: '專案檔缺少有效的 paths 路徑資料。' };
+  }
+  if (!isPlainObject(raw.stations)) {
+    return { ok: false, error: '專案檔缺少有效的 stations 車站資料。' };
+  }
+
+  const rawSettings = raw.settings;
+  const settings: MapSettings = {
+    projectName:
+      typeof rawSettings.projectName === 'string' && rawSettings.projectName.trim()
+        ? rawSettings.projectName
+        : '未命名軌道線網圖',
+    backgroundColor:
+      typeof rawSettings.backgroundColor === 'string' && rawSettings.backgroundColor
+        ? rawSettings.backgroundColor
+        : '#FAFBFD',
+    showGrid: typeof rawSettings.showGrid === 'boolean' ? rawSettings.showGrid : true,
+    gridStyle: rawSettings.gridStyle === 'dots' ? 'dots' : 'lines',
+    cornerRadius: isFiniteNumber(rawSettings.cornerRadius)
+      ? Math.min(1.4, Math.max(0, rawSettings.cornerRadius))
+      : 0.75,
+    showSubNames:
+      typeof rawSettings.showSubNames === 'boolean' ? rawSettings.showSubNames : true,
+    moveStationsWithLine:
+      typeof rawSettings.moveStationsWithLine === 'boolean'
+        ? rawSettings.moveStationsWithLine
+        : true,
+    themePreset: VALID_THEME_PRESETS.includes(
+      rawSettings.themePreset as MapThemePreset
+    )
+      ? (rawSettings.themePreset as MapThemePreset)
+      : 'taipei',
+  };
+
+  // 正規化路線
+  const lines: Record<string, RailLine> = {};
+  let fallbackZ = 10;
+  for (const [key, item] of Object.entries(raw.lines)) {
+    if (!isPlainObject(item)) continue;
+    const id = typeof item.id === 'string' && item.id ? item.id : key;
+    if (typeof item.color !== 'string' || !item.color) continue;
+    lines[id] = {
+      id,
+      name: typeof item.name === 'string' && item.name ? item.name : id,
+      code: typeof item.code === 'string' ? item.code : '',
+      color: item.color,
+      secondaryColor:
+        typeof item.secondaryColor === 'string' ? item.secondaryColor : '#FFFFFF',
+      outlineColor:
+        typeof item.outlineColor === 'string' ? item.outlineColor : '#1E293B',
+      width: VALID_LINE_WIDTHS.includes(item.width as LineWidthScale)
+        ? (item.width as LineWidthScale)
+        : 1,
+      style: VALID_LINE_STYLES.includes(item.style as LineVisualStyle)
+        ? (item.style as LineVisualStyle)
+        : 'solid',
+      stripeLength: isFiniteNumber(item.stripeLength)
+        ? Math.min(2.5, Math.max(0.3, item.stripeLength))
+        : 1,
+      zIndex: isFiniteNumber(item.zIndex) ? item.zIndex : fallbackZ,
+      bridgeHalo: typeof item.bridgeHalo === 'boolean' ? item.bridgeHalo : false,
+      visible: typeof item.visible === 'boolean' ? item.visible : true,
+    };
+    fallbackZ += 10;
+  }
+
+  if (Object.keys(lines).length === 0) {
+    return { ok: false, error: '專案檔中未包含任何有效的路線定義。' };
+  }
+
+  // 正規化路徑
+  const paths: Record<string, RailPath> = {};
+  for (const [key, item] of Object.entries(raw.paths)) {
+    if (!isPlainObject(item)) continue;
+    const id = typeof item.id === 'string' && item.id ? item.id : key;
+    if (typeof item.lineId !== 'string' || !lines[item.lineId]) continue;
+    if (!Array.isArray(item.points)) continue;
+
+    const points = item.points
+      .filter(
+        (pt): pt is { x: number; y: number } =>
+          isPlainObject(pt) && isFiniteNumber(pt.x) && isFiniteNumber(pt.y)
+      )
+      .map((pt) => ({ x: pt.x, y: pt.y }));
+
+    if (points.length < 2) continue;
+
+    const nextPath: RailPath = {
+      id,
+      lineId: item.lineId,
+      points,
+    };
+    if (typeof item.closed === 'boolean') {
+      nextPath.closed = item.closed;
+    }
+    if (
+      isPlainObject(item.startJunction) &&
+      typeof item.startJunction.targetPathId === 'string'
+    ) {
+      nextPath.startJunction = {
+        targetPathId: item.startJunction.targetPathId,
+        turnMode:
+          typeof item.startJunction.turnMode === 'string'
+            ? (item.startJunction.turnMode as NonNullable<
+                RailPath['startJunction']
+              >['turnMode'])
+            : 'auto',
+      };
+    }
+    if (
+      isPlainObject(item.endJunction) &&
+      typeof item.endJunction.targetPathId === 'string'
+    ) {
+      nextPath.endJunction = {
+        targetPathId: item.endJunction.targetPathId,
+        turnMode:
+          typeof item.endJunction.turnMode === 'string'
+            ? (item.endJunction.turnMode as NonNullable<
+                RailPath['endJunction']
+              >['turnMode'])
+            : 'auto',
+      };
+    }
+    if (isPlainObject(item.segmentOverrides)) {
+      const overrides: NonNullable<RailPath['segmentOverrides']> = {};
+      for (const [segKey, ov] of Object.entries(item.segmentOverrides)) {
+        const idx = Number(segKey);
+        if (!Number.isInteger(idx) || idx < 0 || !isPlainObject(ov)) continue;
+        overrides[idx] = {
+          ...(VALID_LINE_STYLES.includes(ov.style as LineVisualStyle)
+            ? { style: ov.style as LineVisualStyle }
+            : {}),
+          ...(VALID_LINE_WIDTHS.includes(ov.width as LineWidthScale)
+            ? { width: ov.width as LineWidthScale }
+            : {}),
+          ...(typeof ov.color === 'string' ? { color: ov.color } : {}),
+          ...(typeof ov.secondaryColor === 'string'
+            ? { secondaryColor: ov.secondaryColor }
+            : {}),
+        };
+      }
+      if (Object.keys(overrides).length > 0) {
+        nextPath.segmentOverrides = overrides;
+      }
+    }
+
+    paths[id] = nextPath;
+  }
+
+  // 正規化車站
+  const stations: Record<string, Station> = {};
+  for (const [key, item] of Object.entries(raw.stations)) {
+    if (!isPlainObject(item)) continue;
+    const id = typeof item.id === 'string' && item.id ? item.id : key;
+    if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) continue;
+    stations[id] = {
+      id,
+      x: item.x,
+      y: item.y,
+      style: VALID_STATION_STYLES.includes(item.style as StationVisualStyle)
+        ? (item.style as StationVisualStyle)
+        : 'circle-line',
+      badgeCode: typeof item.badgeCode === 'string' ? item.badgeCode : '',
+      role: VALID_STATION_ROLES.includes(item.role as StationRole)
+        ? (item.role as StationRole)
+        : 'normal',
+      groupId: typeof item.groupId === 'string' ? item.groupId : null,
+      label: normalizeLabel(item.label, '新車站'),
+    };
+  }
+
+  // 正規化合併車站群組（相容舊版無此欄位）
+  const stationGroups: Record<string, StationGroup> = {};
+  if (isPlainObject(raw.stationGroups)) {
+    for (const [key, item] of Object.entries(raw.stationGroups)) {
+      if (!isPlainObject(item)) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : key;
+      const memberIds = Array.isArray(item.stationIds)
+        ? item.stationIds.filter(
+            (sid): sid is string => typeof sid === 'string' && Boolean(stations[sid])
+          )
+        : [];
+      if (memberIds.length < 2) continue;
+
+      stationGroups[id] = {
+        id,
+        stationIds: memberIds,
+        shapeMode: item.shapeMode === 'union-outline' ? 'union-outline' : 'auto-pill',
+        innerStyle: VALID_GROUP_INNER_STYLES.includes(
+          item.innerStyle as StationGroupInnerStyle
+        )
+          ? (item.innerStyle as StationGroupInnerStyle)
+          : 'show-badges',
+        borderColor:
+          typeof item.borderColor === 'string' ? item.borderColor : '#0F172A',
+        fillColor: typeof item.fillColor === 'string' ? item.fillColor : '#FFFFFF',
+        label: normalizeLabel(item.label, '轉乘站'),
+      };
+    }
+  }
+
+  // 確保每個車站的 groupId 指向存在之站群
+  for (const st of Object.values(stations)) {
+    if (st.groupId && !stationGroups[st.groupId]) {
+      st.groupId = null;
+    }
+  }
+
+  // 正規化轉乘框（相容舊版無此欄位）
+  const transferFrames: Record<string, TransferFrame> = {};
+  if (isPlainObject(raw.transferFrames)) {
+    for (const [key, item] of Object.entries(raw.transferFrames)) {
+      if (!isPlainObject(item)) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : key;
+      const targetIds = Array.isArray(item.targetIds)
+        ? item.targetIds.filter(
+            (tid): tid is string =>
+              typeof tid === 'string' &&
+              Boolean(stations[tid] || stationGroups[tid])
+          )
+        : [];
+      if (targetIds.length < 2) continue;
+
+      transferFrames[id] = {
+        id,
+        targetIds,
+        frameType: VALID_TRANSFER_FRAME_TYPES.includes(
+          item.frameType as TransferFrameType
+        )
+          ? (item.frameType as TransferFrameType)
+          : 'box-dashed',
+        padding: isFiniteNumber(item.padding)
+          ? Math.min(2, Math.max(0.25, item.padding))
+          : 0.72,
+        strokeColor:
+          typeof item.strokeColor === 'string' ? item.strokeColor : '#334155',
+        fillColor: typeof item.fillColor === 'string' ? item.fillColor : '#0E62C6',
+        sharedLabel:
+          typeof item.sharedLabel === 'boolean' ? item.sharedLabel : false,
+        label: item.label ? normalizeLabel(item.label, '轉乘區') : undefined,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    project: {
+      version: 1,
+      settings,
+      lines,
+      paths,
+      stations,
+      stationGroups,
+      transferFrames,
+    },
+  };
+}
+
+/** 從 localStorage 載入自動暫存專案（若無資料或損毀則安全回傳 null） */
+export function loadAutosavedProject(): ProjectData | null {
+  try {
+    const rawText = window.localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+    if (!rawText) return null;
+    const parsed: unknown = JSON.parse(rawText);
+    const result = validateAndNormalizeProject(parsed);
+    return result.ok ? result.project : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 將目前專案寫入 localStorage 自動暫存 */
+export function saveAutosavedProject(project: ProjectData): boolean {
+  try {
+    window.localStorage.setItem(AUTOSAVE_STORAGE_KEY, JSON.stringify(project));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 清理輸出檔名中的非法字元 */
+export function sanitizeFilename(name: string, fallback = 'railpainter-map'): string {
+  const cleaned = name
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || fallback;
+}
+
+/** 觸發下載目前專案的 .json 檔案 */
+export function downloadProjectJson(project: ProjectData): string {
+  const filename = `${sanitizeFilename(project.settings.projectName)}.json`;
+  const jsonText = JSON.stringify(project, null, 2);
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+/** 讀取並驗證使用者選取的 .json 專案檔 */
+export async function readProjectJsonFile(
+  file: File
+): Promise<ProjectValidationResult> {
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    return { ok: false, error: '專案檔容量超過 25 MB 上限，無法讀取。' };
+  }
+  try {
+    const text = await file.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return {
+        ok: false,
+        error: '無法解析 JSON 內容，請確認檔案為有效的 RailPainter .json 專案檔。',
+      };
+    }
+    return validateAndNormalizeProject(parsed);
+  } catch {
+    return { ok: false, error: '讀取檔案失敗，請稍後再試。' };
+  }
+}

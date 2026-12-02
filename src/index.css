@@ -1477,11 +1477,124 @@ select {
   border: 1px solid var(--amber-border);
 }
 
+.status-autosave {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.autosave-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.autosave-dot.is-saved {
+  background: #10b981;
+  box-shadow: 0 0 0 2px hsla(160, 84%, 39%, 0.18);
+}
+
+.sr-only-input {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  left: -9999px;
+}
+
+/* ============================================================================
+   浮動狀態通知（Toast）
+   ============================================================================ */
+
+.app-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--statusbar-height) + 14px);
+  transform: translateX(-50%);
+  z-index: 90;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 9px 15px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: var(--shadow-float);
+  border: 1px solid var(--border);
+  background: hsl(220, 28%, 16%);
+  color: #f8fafc;
+  cursor: pointer;
+  animation: toast-rise 0.18s ease-out;
+}
+
+.app-toast.is-success {
+  background: hsl(160, 74%, 22%);
+  border-color: hsl(160, 62%, 34%);
+  color: #ecfdf5;
+}
+
+.app-toast.is-error {
+  background: hsl(352, 74%, 42%);
+  border-color: hsl(352, 74%, 56%);
+  color: #fff1f2;
+}
+
+@keyframes toast-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* ============================================================================
+   響應式視窗調整
+   ============================================================================ */
+
+@media (max-width: 1280px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .topbar-section {
+    gap: 5px;
+  }
+  .project-name-input {
+    width: 140px;
+  }
+  .btn-label-hide-lg {
+    display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .btn-label-hide-md {
+    display: none;
+  }
+  .project-name-input {
+    width: 118px;
+  }
+  .status-autosave {
+    display: none;
+  }
+}
+
 @media (max-width: 900px) {
+  .btn-label-hide-sm {
+    display: none;
+  }
+  .brand-badge {
+    display: none;
+  }
   .inspector {
     width: 248px;
   }
   .project-name-input {
-    width: 124px;
+    width: 104px;
   }
 }

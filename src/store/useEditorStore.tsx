@@ -1,4 +1,13 @@
-import React, { createContext, useCallback, useContext, useMemo, useReducer } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import {
   createDefaultLabel,
   createInitialProject,
@@ -10,6 +19,11 @@ import {
   MAP_THEME_PRESETS,
   TRANSIT_COLOR_SWATCHES,
 } from '../data/presets';
+import {
+  createBlankProject,
+  loadAutosavedProject,
+  saveAutosavedProject,
+} from '../utils/projectStorage';
 import type {
   EditorTool,
   GridPoint,
@@ -103,6 +117,7 @@ type EditorAction =
       sharedLabel?: boolean;
     }
   | { type: 'APPLY_THEME_PRESET'; preset: MapThemePreset }
+  | { type: 'LOAD_PROJECT'; project: ProjectData }
   | { type: 'SET_PROJECT_SILENT'; updater: (prev: ProjectData) => ProjectData }
   | { type: 'PUSH_HISTORY_SNAPSHOT'; snapshot: ProjectData }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
@@ -124,15 +139,18 @@ type EditorAction =
   | { type: 'CLEAR_SELECTION' };
 
 function createInitialState(): EditorState {
-  const project = createInitialProject();
+  const project = loadAutosavedProject() ?? createInitialProject();
   const firstLineId = Object.keys(project.lines)[0] ?? '';
+  const themeSpec = MAP_THEME_PRESETS.find(
+    (p) => p.id === project.settings.themePreset
+  );
   return {
     project,
     past: [],
     future: [],
     activeTool: 'select',
     activeLineId: firstLineId,
-    defaultStationStyle: 'circle-line',
+    defaultStationStyle: themeSpec?.defaultStationStyle ?? 'circle-line',
     defaultTransferFrameType: 'box-dashed',
     snapStep: 1,
     altPressed: false,
@@ -149,6 +167,22 @@ function createInitialState(): EditorState {
 
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
   switch (action.type) {
+    case 'LOAD_PROJECT': {
+      const firstLineId = Object.keys(action.project.lines)[0] ?? '';
+      const themeSpec = MAP_THEME_PRESETS.find(
+        (p) => p.id === action.project.settings.themePreset
+      );
+      return {
+        ...state,
+        project: action.project,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        activeLineId: firstLineId,
+        defaultStationStyle: themeSpec?.defaultStationStyle ?? 'circle-line',
+        selection: EMPTY_SELECTION,
+      };
+    }
+
     case 'COMMIT_PROJECT': {
       const nextProject = action.updater(state.project);
       if (nextProject === state.project) return state;
@@ -583,6 +617,12 @@ export interface EditorContextValue {
   deleteTransferFrame: (frameId: string) => void;
   /** 一鍵套用地圖風格預設集 */
   applyThemePreset: (preset: MapThemePreset) => void;
+  /** 載入外部驗證後的專案資料（支援 Ctrl+Z 復原） */
+  importProject: (project: ProjectData) => void;
+  /** 建立空白畫布專案（保留起始路線，支援 Ctrl+Z 復原） */
+  newBlankProject: () => void;
+  /** 最近一次自動暫存至 localStorage 的時間戳 */
+  lastSavedAt: number | null;
   loadShowcase: () => void;
   clearCanvasPaths: () => void;
   undo: () => void;
@@ -606,6 +646,38 @@ const EditorContext = createContext<EditorContextValue | null>(null);
 
 export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, dispatch] = useReducer(editorReducer, undefined, createInitialState);
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const isFirstMountRef = useRef(true);
+  const latestProjectRef = useRef(state.project);
+  const hasPendingSaveRef = useRef(false);
+  latestProjectRef.current = state.project;
+
+  // 防抖 600ms 自動暫存至 localStorage，並於關閉頁面前補存未寫入變更
+  useEffect(() => {
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+      return;
+    }
+    hasPendingSaveRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (saveAutosavedProject(state.project)) {
+        hasPendingSaveRef.current = false;
+        setLastSavedAt(Date.now());
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [state.project]);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      if (hasPendingSaveRef.current) {
+        saveAutosavedProject(latestProjectRef.current);
+        hasPendingSaveRef.current = false;
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
 
   const effectiveSnapStep: GridSnapStep = state.altPressed
     ? state.snapStep === 1
@@ -1199,6 +1271,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     dispatch({ type: 'APPLY_THEME_PRESET', preset });
   }, []);
 
+  const importProject = useCallback((project: ProjectData) => {
+    dispatch({ type: 'LOAD_PROJECT', project });
+  }, []);
+
+  const newBlankProject = useCallback(() => {
+    dispatch({ type: 'LOAD_PROJECT', project: createBlankProject() });
+  }, []);
+
   const loadShowcase = useCallback(() => {
     dispatch({
       type: 'COMMIT_PROJECT',
@@ -1325,6 +1405,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrameLabel,
       deleteTransferFrame,
       applyThemePreset,
+      importProject,
+      newBlankProject,
+      lastSavedAt,
       loadShowcase,
       clearCanvasPaths,
       undo,
@@ -1381,6 +1464,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrameLabel,
       deleteTransferFrame,
       applyThemePreset,
+      importProject,
+      newBlankProject,
+      lastSavedAt,
       loadShowcase,
       clearCanvasPaths,
       undo,

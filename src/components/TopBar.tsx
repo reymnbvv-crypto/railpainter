@@ -2,10 +2,13 @@ import React from 'react';
 import {
   Crosshair,
   EyeOff,
+  FilePlus2,
+  FolderOpen,
   Grid3x3,
   Grip,
   Magnet,
   Redo2,
+  Save,
   Undo2,
   ZoomIn,
   ZoomOut,
@@ -17,12 +20,18 @@ interface TopBarProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetView: () => void;
+  onNewBlank: () => void;
+  onOpenJson: () => void;
+  onSaveJson: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   onZoomIn,
   onZoomOut,
   onResetView,
+  onNewBlank,
+  onOpenJson,
+  onSaveJson,
 }) => {
   const {
     state,
@@ -50,7 +59,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="topbar" role="banner">
-      {/* 左側：品牌與專案名稱 */}
+      {/* 左側：品牌、專案名稱與復原重做 */}
       <div className="topbar-section">
         <div className="brand-mark">
           <div className="brand-emblem" aria-hidden="true">
@@ -129,7 +138,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => handleGridModeChange('lines')}
           >
             <Grid3x3 size={14} />
-            <span>格線</span>
+            <span className="btn-label-hide-sm">格線</span>
           </button>
           <button
             id="btn-grid-dots"
@@ -138,7 +147,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => handleGridModeChange('dots')}
           >
             <Grip size={14} />
-            <span>圓點</span>
+            <span className="btn-label-hide-sm">圓點</span>
           </button>
           <button
             id="btn-grid-none"
@@ -147,7 +156,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => handleGridModeChange('none')}
           >
             <EyeOff size={14} />
-            <span>隱藏</span>
+            <span className="btn-label-hide-sm">隱藏</span>
           </button>
         </div>
 
@@ -183,8 +192,44 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* 右側：畫布縮放與置中 */}
+      {/* 右側：專案存取與畫布縮放 */}
       <div className="topbar-section">
+        <button
+          id="btn-new-blank"
+          type="button"
+          className="icon-btn"
+          onClick={onNewBlank}
+          title="新建空白專案（可按 Ctrl+Z 復原）"
+          aria-label="新建空白專案"
+        >
+          <FilePlus2 size={15} />
+          <span className="btn-label-hide-lg">新建</span>
+        </button>
+        <button
+          id="btn-open-json"
+          type="button"
+          className="icon-btn"
+          onClick={onOpenJson}
+          title="開啟 .json 專案檔"
+          aria-label="開啟 .json 專案檔"
+        >
+          <FolderOpen size={15} />
+          <span className="btn-label-hide-md">開啟</span>
+        </button>
+        <button
+          id="btn-save-json"
+          type="button"
+          className="icon-btn"
+          onClick={onSaveJson}
+          title="儲存 .json 專案檔 (Ctrl+S)"
+          aria-label="儲存 .json 專案檔"
+        >
+          <Save size={15} />
+          <span className="btn-label-hide-md">儲存</span>
+        </button>
+
+        <div className="toolbar-divider" />
+
         <button
           id="btn-zoom-out"
           type="button"
@@ -217,7 +262,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-label="重置視角至原點"
         >
           <Crosshair size={15} />
-          <span>置中</span>
+          <span className="btn-label-hide-lg">置中</span>
         </button>
       </div>
     </header>

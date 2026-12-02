@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MapCanvas } from './components/MapCanvas';
 import { StatusBar } from './components/StatusBar';
@@ -6,6 +6,10 @@ import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
 import { EditorProvider, useEditorStore } from './store/useEditorStore';
 import type { EditorTool } from './types/map';
+import {
+  downloadProjectJson,
+  readProjectJsonFile,
+} from './utils/projectStorage';
 
 const TOOL_HOTKEYS: Record<string, EditorTool> = {
   v: 'select',
@@ -16,6 +20,12 @@ const TOOL_HOTKEYS: Record<string, EditorTool> = {
   m: 'merge',
   t: 'transfer-frame',
 };
+
+export interface ToastNotice {
+  id: number;
+  message: string;
+  kind: 'info' | 'success' | 'error';
+}
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -30,6 +40,10 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 const EditorWorkspace: React.FC = () => {
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const [toast, setToast] = useState<ToastNotice | null>(null);
+
   const {
     state,
     undo,
@@ -44,7 +58,31 @@ const EditorWorkspace: React.FC = () => {
     deleteStations,
     deleteStationGroup,
     deleteTransferFrame,
+    importProject,
+    newBlankProject,
   } = useEditorStore();
+
+  const showToast = useCallback(
+    (message: string, kind: ToastNotice['kind'] = 'info') => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), message, kind });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, kind === 'error' ? 5200 : 3400);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleZoomByFactor = useCallback(
     (factor: number) => {
@@ -63,6 +101,44 @@ const EditorWorkspace: React.FC = () => {
     centerOrigin(rect.width, rect.height);
   }, [centerOrigin]);
 
+  const handleNewBlank = useCallback(() => {
+    newBlankProject();
+    showToast('已建立空白畫布專案（可按 Ctrl+Z 復原）', 'info');
+  }, [newBlankProject, showToast]);
+
+  const handleSaveJson = useCallback(() => {
+    try {
+      const filename = downloadProjectJson(state.project);
+      showToast(`已儲存專案檔：${filename}`, 'success');
+    } catch {
+      showToast('儲存專案檔時發生錯誤，請稍後再試。', 'error');
+    }
+  }, [state.project, showToast]);
+
+  const handleTriggerOpenJson = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleJsonFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      const result = await readProjectJsonFile(file);
+      if (!result.ok) {
+        showToast(result.error, 'error');
+        return;
+      }
+      importProject(result.project);
+      showToast(
+        `已載入專案「${result.project.settings.projectName}」`,
+        'success'
+      );
+    },
+    [importProject, showToast]
+  );
+
   // 全域快捷鍵與 Alt（半格切換）／Space（畫布平移）監聽
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -71,6 +147,13 @@ const EditorWorkspace: React.FC = () => {
           e.preventDefault();
         }
         setAltPressed(true);
+        return;
+      }
+
+      // Ctrl+S 隨時可儲存專案 .json（包含焦點於輸入框時）
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveJson();
         return;
       }
 
@@ -174,6 +257,7 @@ const EditorWorkspace: React.FC = () => {
     setAltPressed,
     setSpacePressed,
     handleResetView,
+    handleSaveJson,
     state.activeTool,
     state.selection.pathIds,
     state.selection.stationIds,
@@ -187,10 +271,23 @@ const EditorWorkspace: React.FC = () => {
 
   return (
     <div className="app-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="sr-only-input"
+        onChange={handleJsonFileChange}
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+
       <TopBar
         onZoomIn={() => handleZoomByFactor(1.2)}
         onZoomOut={() => handleZoomByFactor(1 / 1.2)}
         onResetView={handleResetView}
+        onNewBlank={handleNewBlank}
+        onOpenJson={handleTriggerOpenJson}
+        onSaveJson={handleSaveJson}
       />
       <div className="workspace-body">
         <ToolRail />
@@ -201,6 +298,18 @@ const EditorWorkspace: React.FC = () => {
         <InspectorPanel />
       </div>
       <StatusBar />
+
+      {toast && (
+        <div
+          key={toast.id}
+          className={`app-toast is-${toast.kind}`}
+          role="alert"
+          onClick={() => setToast(null)}
+          title="點擊關閉提示"
+        >
+          <span>{toast.message}</span>
+        </div>
+      )}
     </div>
   );
 };
