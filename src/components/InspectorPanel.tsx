@@ -17,10 +17,53 @@ import {
 import { useEditorStore } from '../store/useEditorStore';
 import type {
   JunctionTurnMode,
+  LabelAnchor,
   LineVisualStyle,
   LineWidthScale,
   RailLine,
+  StationRole,
+  StationVisualStyle,
 } from '../types/map';
+import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
+
+const STATION_STYLE_OPTIONS: { value: StationVisualStyle; label: string }[] = [
+  { value: 'circle-line', label: '白底線色框' },
+  { value: 'circle-black', label: '白底黑框' },
+  { value: 'solid', label: '實心圓點' },
+  { value: 'rounded-square', label: '圓角方形' },
+  { value: 'badge', label: '編號徽章' },
+  { value: 'express-hollow', label: '雙環快車站' },
+  { value: 'minor', label: '精巧小站' },
+];
+
+const STATION_ROLE_OPTIONS: { value: StationRole; label: string }[] = [
+  { value: 'normal', label: '普通站' },
+  { value: 'terminus', label: '終點站' },
+  { value: 'express', label: '快車站' },
+];
+
+const ANCHOR_GRID: (LabelAnchor | null)[] = [
+  'NW',
+  'N',
+  'NE',
+  'W',
+  null,
+  'E',
+  'SW',
+  'S',
+  'SE',
+];
+
+const ANCHOR_ARROWS: Record<LabelAnchor, string> = {
+  NW: '↖',
+  N: '↑',
+  NE: '↗',
+  W: '←',
+  E: '→',
+  SW: '↙',
+  S: '↓',
+  SE: '↘',
+};
 
 const JUNCTION_MODE_OPTIONS: { value: JunctionTurnMode; label: string }[] = [
   { value: 'auto', label: '自動順向' },
@@ -110,6 +153,10 @@ export const InspectorPanel: React.FC = () => {
     updatePath,
     setSegmentOverride,
     deletePath,
+    setDefaultStationStyle,
+    updateStation,
+    updateStationLabel,
+    deleteStation,
     loadShowcase,
     clearCanvasPaths,
   } = useEditorStore();
@@ -117,10 +164,18 @@ export const InspectorPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'lines' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
 
-  const { settings, lines, paths } = state.project;
+  const { settings, lines, paths, stations } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
+
+  const selectedStation =
+    state.selection.stationIds.length === 1
+      ? stations[state.selection.stationIds[0]] ?? null
+      : null;
+  const selectedStationPassingLines = selectedStation
+    ? getLinesPassingThroughPoint(selectedStation, paths, lines)
+    : [];
 
   const selectedPath =
     state.selection.pathIds.length === 1
@@ -161,7 +216,7 @@ export const InspectorPanel: React.FC = () => {
           className={`inspector-tab-btn ${activeTab === 'lines' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('lines')}
         >
-          路線與樣式
+          路線與元素
           <span className="tab-count">{displayLines.length}</span>
         </button>
         <button
@@ -179,7 +234,188 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
-            {/* 0. 選中單一路徑時顯示局部編輯卡片（道岔方向、單段覆寫、環線、刪除） */}
+            {/* 0A. 選中單一車站時顯示車站編輯卡片 */}
+            {selectedStation && (
+              <section className="panel-section context-card">
+                <div className="panel-heading">
+                  <span>
+                    編輯車站（1×1）
+                    {selectedStationPassingLines.length >= 2 ? ' · 共點轉乘' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="row-icon-btn is-danger"
+                    title="刪除此車站 (Delete)"
+                    onClick={() => deleteStation(selectedStation.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {/* 自動偵測之經過路線色標 */}
+                <div className="chip-row">
+                  {selectedStationPassingLines.length > 0 ? (
+                    selectedStationPassingLines.map((l) => (
+                      <span
+                        key={l.id}
+                        className="line-code-chip"
+                        style={{ backgroundColor: l.color }}
+                      >
+                        {l.code} {l.name.split('（')[0]}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="micro-tip">獨立車站（尚未壓於任何路線上）</span>
+                  )}
+                </div>
+
+                {/* 站名與編號 */}
+                <div className="name-code-grid">
+                  <label className="stacked-field">
+                    <span>車站名稱</span>
+                    <input
+                      id="input-station-name"
+                      type="text"
+                      className="text-input"
+                      value={selectedStation.label.name}
+                      onChange={(e) =>
+                        updateStationLabel(
+                          selectedStation.id,
+                          { name: e.target.value },
+                          false
+                        )
+                      }
+                    />
+                  </label>
+                  <label className="stacked-field">
+                    <span>編號</span>
+                    <input
+                      id="input-station-code"
+                      type="text"
+                      className="text-input mono-input"
+                      maxLength={5}
+                      value={selectedStation.badgeCode}
+                      onChange={(e) =>
+                        updateStation(
+                          selectedStation.id,
+                          { badgeCode: e.target.value.toUpperCase() },
+                          false
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+
+                {/* 7 種 1×1 車站視覺樣式 */}
+                <div className="stacked-field">
+                  <span>車站外觀樣式</span>
+                  <div className="chip-row">
+                    {STATION_STYLE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedStation.style === opt.value ? 'is-active' : ''
+                        }`}
+                        onClick={() =>
+                          updateStation(selectedStation.id, { style: opt.value }, true)
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 車站角色與站名 8 方位九宮格 */}
+                <div className="station-role-anchor-row">
+                  <div className="stacked-field" style={{ flex: 1 }}>
+                    <span>站點層級</span>
+                    <div className="chip-row">
+                      {STATION_ROLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`mini-chip ${
+                            selectedStation.role === opt.value ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            updateStation(
+                              selectedStation.id,
+                              { role: opt.value },
+                              true
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="stacked-field">
+                    <span>站名方位</span>
+                    <div className="anchor-pad" role="group" aria-label="站名 8 方位">
+                      {ANCHOR_GRID.map((dir, i) =>
+                        dir ? (
+                          <button
+                            key={dir}
+                            type="button"
+                            className={`anchor-cell ${
+                              selectedStation.label.anchor === dir ? 'is-active' : ''
+                            }`}
+                            title={`站名置於 ${dir}`}
+                            onClick={() =>
+                              updateStationLabel(
+                                selectedStation.id,
+                                { anchor: dir },
+                                true
+                              )
+                            }
+                          >
+                            {ANCHOR_ARROWS[dir]}
+                          </button>
+                        ) : (
+                          <span key={`center-${i}`} className="anchor-center" />
+                        )
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="micro-tip">
+                  拖曳車站會自動沿線滑動；按住 Shift 拖曳可自由脫離路線。
+                </div>
+              </section>
+            )}
+
+            {/* 0B. 啟用放置車站工具 (S) 時顯示預設樣式筆刷 */}
+            {state.activeTool === 'station' && (
+              <section className="panel-section context-card">
+                <div className="panel-heading">
+                  <span>放站工具（S）預設樣式</span>
+                </div>
+                <div className="chip-row">
+                  {STATION_STYLE_OPTIONS.map((opt) => (
+                    <button
+                      key={`def-${opt.value}`}
+                      type="button"
+                      className={`mini-chip ${
+                        state.defaultStationStyle === opt.value ? 'is-active' : ''
+                      }`}
+                      onClick={() => setDefaultStationStyle(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="micro-tip">
+                  移近既有線路即自動吸附線上格點放站，不切斷底層路線並自動避讓站名方向。
+                </div>
+              </section>
+            )}
+
+            {/* 0C. 選中單一路徑時顯示局部編輯卡片（道岔方向、單段覆寫、環線、刪除） */}
             {selectedPath && (
               <section className="panel-section context-card">
                 <div className="panel-heading">
@@ -909,19 +1145,23 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">G</span>
                 <span>暫時切換 0.5 半格吸附</span>
                 <span className="kbd">按住 Alt</span>
+                <span>拉線翻轉 8 方位折彎</span>
+                <span className="kbd">Tab / F</span>
+                <span>兩站間線路刪除工具</span>
+                <span className="kbd">X</span>
+                <span>拖曳車站脫離路線</span>
+                <span className="kbd">按住 Shift</span>
                 <span>平移畫布</span>
                 <span className="kbd">空白鍵 / 右鍵</span>
-                <span>游標中心縮放</span>
-                <span className="kbd">滑鼠滾輪</span>
-                <span>重置視角回原點</span>
-                <span className="kbd">0</span>
+                <span>刪除選中路徑或車站</span>
+                <span className="kbd">Delete</span>
                 <span>復原 / 重做</span>
                 <span className="kbd">Ctrl+Z / Y</span>
               </div>
             </section>
 
             <div className="stage-note">
-              階段 2 已完成：點擊畫布上任一條示範路線即可即時切換顏色、線寬（1 / 0.85 / 0.7）、雙色鐵路／空心雙線樣式、過橋描邊與圖層順序；下一步（階段 3）將啟用 8 方位智慧拉線與局部修改工具！
+              階段 3 與階段 4 已完成：支援智慧 8 方位拉線與道岔分岔、頂點／中點／整段局部編輯、線上自動吸附放站（7 種 1×1 樣式）、沿線滑動，以及「站間線路刪除工具 (X)」；下一步（階段 5）將實作雙連／多連合併車站與轉乘框工具！
             </div>
           </>
         )}

@@ -1,0 +1,608 @@
+import type {
+  GridPoint,
+  GridSnapStep,
+  LabelAnchor,
+  ProjectData,
+  RailLine,
+  RailPath,
+  Station,
+} from '../types/map';
+import { clamp, createId, snapCoord, snapPoint } from './grid';
+import {
+  findPointOnPath,
+  pointDist,
+  pointsEqual,
+  projectPointToSegment,
+  simplifyOctilinearPoints,
+} from './octilinear';
+import { rebindOrDetachJunctions } from './pathMutations';
+
+const EPS = 1e-4;
+
+/** 取得所有經過指定網格點的可見路線（依 zIndex 由高至低排序） */
+export function getLinesPassingThroughPoint(
+  point: GridPoint,
+  paths: Record<string, RailPath>,
+  lines: Record<string, RailLine>,
+  tolerance = 0.08
+): RailLine[] {
+  const matchedIds = new Set<string>();
+  for (const path of Object.values(paths)) {
+    const line = lines[path.lineId];
+    if (!line || !line.visible || path.points.length < 2) continue;
+    if (findPointOnPath(point, path, tolerance)) {
+      matchedIds.add(line.id);
+    }
+  }
+  return Array.from(matchedIds)
+    .map((id) => lines[id])
+    .filter((l): l is RailLine => Boolean(l))
+    .sort((a, b) => b.zIndex - a.zIndex);
+}
+
+/** 將一點投影並沿八方位線段對齊到嚴格落於該線段上的網格步進點 */
+function snapPointOntoOctilinearSegment(
+  raw: GridPoint,
+  a: GridPoint,
+  b: GridPoint,
+  step: GridSnapStep
+): GridPoint {
+  const proj = projectPointToSegment(raw, a, b);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+
+  // 純水平線段
+  if (ay <= EPS) {
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    return {
+      x: clamp(snapCoord(proj.point.x, step), minX, maxX),
+      y: a.y,
+    };
+  }
+  // 純垂直線段
+  if (ax <= EPS) {
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+    return {
+      x: a.x,
+      y: clamp(snapCoord(proj.point.y, step), minY, maxY),
+    };
+  }
+  // 純 ±45° 斜線段：沿 X 步進並以同增量計算 Y，保證 100% 落於斜線上且對齊網格
+  if (Math.abs(ax - ay) <= 0.02) {
+    const sx = dx > 0 ? 1 : -1;
+    const sy = dy > 0 ? 1 : -1;
+    const rawOffset = (proj.point.x - a.x) * sx;
+    const snappedOffset = clamp(snapCoord(rawOffset, step), 0, ax);
+    return {
+      x: roundGrid(a.x + sx * snappedOffset),
+      y: roundGrid(a.y + sy * snappedOffset),
+    };
+  }
+
+  // 非標準角度線段（例如手動拉頂點後）：直接回傳吸附或投影點
+  return snapPoint(proj.point, step);
+}
+
+export interface LineSnapResult {
+  point: GridPoint;
+  isOnLine: boolean;
+  hitPathId: string | null;
+  passingLines: RailLine[];
+}
+
+/**
+ * 放站與拖曳車站用：偵測游標是否靠近既有路線，若靠近則自動磁吸至線上的合法網格點
+ */
+export function findNearestGridPointOnLines(
+  rawGrid: GridPoint,
+  paths: Record<string, RailPath>,
+  lines: Record<string, RailLine>,
+  step: GridSnapStep,
+  thresholdGrid = 0.62
+): LineSnapResult {
+  let bestPoint: GridPoint | null = null;
+  let bestPathId: string | null = null;
+  let bestDist = Infinity;
+
+  for (const path of Object.values(paths)) {
+    const line = lines[path.lineId];
+    if (!line || !line.visible || path.points.length < 2) continue;
+
+    const pts = path.points;
+    const segCount = path.closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const proj = projectPointToSegment(rawGrid, a, b);
+      if (proj.dist > thresholdGrid) continue;
+
+      const snappedOnSeg = snapPointOntoOctilinearSegment(rawGrid, a, b, step);
+      const distToCursor = pointDist(rawGrid, snappedOnSeg);
+      if (distToCursor < bestDist) {
+        bestDist = distToCursor;
+        bestPoint = snappedOnSeg;
+        bestPathId = path.id;
+      }
+    }
+  }
+
+  if (bestPoint) {
+    return {
+      point: bestPoint,
+      isOnLine: true,
+      hitPathId: bestPathId,
+      passingLines: getLinesPassingThroughPoint(bestPoint, paths, lines),
+    };
+  }
+
+  const freeSnapped = snapPoint(rawGrid, step);
+  const passingLines = getLinesPassingThroughPoint(freeSnapped, paths, lines);
+  return {
+    point: freeSnapped,
+    isOnLine: passingLines.length > 0,
+    hitPathId: null,
+    passingLines,
+  };
+}
+
+/** 掃描周圍 8 方位是否有路線經過，自動挑選最空曠的預設站名方位 */
+const ANCHOR_VECTORS: { anchor: LabelAnchor; dx: number; dy: number; cardinal: boolean }[] = [
+  { anchor: 'N', dx: 0, dy: -1, cardinal: true },
+  { anchor: 'S', dx: 0, dy: 1, cardinal: true },
+  { anchor: 'E', dx: 1, dy: 0, cardinal: true },
+  { anchor: 'W', dx: -1, dy: 0, cardinal: true },
+  { anchor: 'NE', dx: 0.707, dy: -0.707, cardinal: false },
+  { anchor: 'NW', dx: -0.707, dy: -0.707, cardinal: false },
+  { anchor: 'SE', dx: 0.707, dy: 0.707, cardinal: false },
+  { anchor: 'SW', dx: -0.707, dy: 0.707, cardinal: false },
+];
+
+export function suggestBestLabelAnchor(
+  point: GridPoint,
+  paths: Record<string, RailPath>
+): LabelAnchor {
+  const pathList = Object.values(paths).filter((p) => p.points.length >= 2);
+  let bestAnchor: LabelAnchor = 'N';
+  let bestScore = -Infinity;
+
+  for (const item of ANCHOR_VECTORS) {
+    const probe1: GridPoint = {
+      x: point.x + item.dx * 0.55,
+      y: point.y + item.dy * 0.55,
+    };
+    const probe2: GridPoint = {
+      x: point.x + item.dx * 1.15,
+      y: point.y + item.dy * 1.15,
+    };
+
+    let minClearance = 2.0;
+    for (const p of pathList) {
+      const pts = p.points;
+      const segCount = p.closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        const d1 = projectPointToSegment(probe1, a, b).dist;
+        const d2 = projectPointToSegment(probe2, a, b).dist;
+        minClearance = Math.min(minClearance, d1, d2 * 1.15);
+      }
+    }
+
+    // 主軸方向優先（水平線挑上/下，垂直線挑左/右），北與東微幅優先符合閱讀習慣
+    const cardinalBonus = item.cardinal ? 0.14 : 0;
+    const readOrderBonus =
+      item.anchor === 'N' ? 0.05 : item.anchor === 'E' ? 0.04 : item.anchor === 'S' ? 0.03 : 0;
+    const score = minClearance + cardinalBonus + readOrderBonus;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestAnchor = item.anchor;
+    }
+  }
+
+  return bestAnchor;
+}
+
+/** 依經過之主路線自動產生建議車站編號（例如 BL01、O02） */
+export function generateNextBadgeCode(
+  passingLines: RailLine[],
+  stations: Record<string, Station>
+): string {
+  const primary = passingLines[0];
+  if (!primary || !primary.code) return '';
+  const prefix = primary.code.toUpperCase();
+  let maxNum = 0;
+  for (const st of Object.values(stations)) {
+    if (st.badgeCode.toUpperCase().startsWith(prefix)) {
+      const num = parseInt(st.badgeCode.slice(prefix.length), 10);
+      if (!Number.isNaN(num) && num > maxNum) {
+        maxNum = num;
+      }
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(2, '0')}`;
+}
+
+/* ============================================================================
+   「站間線路刪除工具 (X)」核心演算法：沿路徑搜尋前後最近車站／分岔點並精準刪除區段
+   ============================================================================ */
+
+export interface SpanBoundary {
+  /** 沿路徑累積弧長（單位：格） */
+  s: number;
+  point: GridPoint;
+  kind: 'station' | 'junction' | 'endpoint';
+  label?: string;
+}
+
+export interface StationSpanHit {
+  pathId: string;
+  lineId: string;
+  closed: boolean;
+  totalLen: number;
+  startBoundary: SpanBoundary;
+  endBoundary: SpanBoundary;
+  /** 將被刪除的精確區間折線點列（供紅色高亮預覽） */
+  spanPoints: GridPoint[];
+  /** 若為閉合環線且少於 2 個邊界則整條刪除 */
+  isFullDelete: boolean;
+}
+
+/** 計算路徑上每段累積弧長表 */
+function buildArcLengthTable(pts: GridPoint[], closed: boolean) {
+  const segCount = closed ? pts.length : pts.length - 1;
+  const segLens: number[] = [];
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 0; i < segCount; i++) {
+    const l = pointDist(pts[i], pts[(i + 1) % pts.length]);
+    segLens.push(l);
+    total += l;
+    cum.push(total);
+  }
+  return { segCount, segLens, cum, total };
+}
+
+/** 由累積弧長 s 取回路徑上的精確點座標 */
+function samplePointAtArcLength(
+  pts: GridPoint[],
+  cum: number[],
+  segLens: number[],
+  s: number
+): GridPoint {
+  const segCount = segLens.length;
+  const total = cum[segCount];
+  const clamped = clamp(s, 0, total);
+  for (let i = 0; i < segCount; i++) {
+    if (clamped <= cum[i + 1] + EPS || i === segCount - 1) {
+      const l = segLens[i];
+      const t = l > EPS ? clamp((clamped - cum[i]) / l, 0, 1) : 0;
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      return {
+        x: roundGrid(a.x + (b.x - a.x) * t),
+        y: roundGrid(a.y + (b.y - a.y) * t),
+      };
+    }
+  }
+  return pts[pts.length - 1];
+}
+
+/** 擷取開放路徑從弧長 sA 到 sB（0 <= sA < sB <= total）的完整子折線（含中間所有轉折頂點） */
+function extractOpenSubPolyline(
+  pts: GridPoint[],
+  cum: number[],
+  segLens: number[],
+  sA: number,
+  sB: number
+): GridPoint[] {
+  if (sB - sA <= 0.03) return [];
+  const out: GridPoint[] = [samplePointAtArcLength(pts, cum, segLens, sA)];
+  const segCount = segLens.length;
+  for (let i = 1; i < segCount; i++) {
+    if (cum[i] > sA + 0.03 && cum[i] < sB - 0.03) {
+      out.push({ ...pts[i] });
+    }
+  }
+  out.push(samplePointAtArcLength(pts, cum, segLens, sB));
+  return simplifyOctilinearPoints(out, false);
+}
+
+/** 擷取閉合環線從 sA 順向繞至 sB（若 sB < sA 則跨越起點 0）之子折線 */
+function extractClosedArcPolyline(
+  pts: GridPoint[],
+  cum: number[],
+  segLens: number[],
+  sA: number,
+  sB: number
+): GridPoint[] {
+  const total = cum[segLens.length];
+  if (sA < sB) {
+    return extractOpenSubPolyline(pts, cum, segLens, sA, sB);
+  }
+  const part1 = extractOpenSubPolyline(pts, cum, segLens, sA, total);
+  const part2 = extractOpenSubPolyline(pts, cum, segLens, 0, sB);
+  return simplifyOctilinearPoints([...part1, ...part2], false);
+}
+
+/**
+ * 針對指定路徑與游標命中位置，沿路徑前後搜尋最近的「車站」或「純線路分岔點」邊界，
+ * 回傳將被刪除的精確站間區間。
+ */
+export function findStationSpanOnPath(
+  path: RailPath,
+  rawHitGrid: GridPoint,
+  allPaths: Record<string, RailPath>,
+  stations: Record<string, Station>
+): StationSpanHit | null {
+  const pts = path.points;
+  if (pts.length < 2) return null;
+  const closed = Boolean(path.closed);
+  const { segCount, segLens, cum, total } = buildArcLengthTable(pts, closed);
+  if (total <= EPS) return null;
+
+  // 1) 計算游標投影在路徑上的弧長 sHit
+  let bestDist = Infinity;
+  let sHit = 0;
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const proj = projectPointToSegment(rawHitGrid, a, b);
+    if (proj.dist < bestDist) {
+      bestDist = proj.dist;
+      sHit = cum[i] + proj.t * segLens[i];
+    }
+  }
+
+  // 2) 蒐集此路徑上所有邊界停靠點（車站、純線路分岔交會點、開放路徑端點）
+  const rawBoundaries: SpanBoundary[] = [];
+
+  if (!closed) {
+    rawBoundaries.push({
+      s: 0,
+      point: { ...pts[0] },
+      kind: 'endpoint',
+      label: '端點',
+    });
+    rawBoundaries.push({
+      s: total,
+      point: { ...pts[pts.length - 1] },
+      kind: 'endpoint',
+      label: '端點',
+    });
+  }
+
+  // 加入落在此路徑上的所有車站
+  for (const st of Object.values(stations)) {
+    const match = findPointOnPath(st, path, 0.1);
+    if (match) {
+      const s = cum[match.segmentIndex] + match.t * segLens[match.segmentIndex];
+      rawBoundaries.push({
+        s,
+        point: { x: st.x, y: st.y },
+        kind: 'station',
+        label: st.label.name || '車站',
+      });
+    }
+  }
+
+  // 加入所有與此路徑相接之同線純線路分岔交會點
+  for (const other of Object.values(allPaths)) {
+    if (other.id === path.id || other.lineId !== path.lineId || other.points.length < 2) {
+      continue;
+    }
+    const candidatePts: GridPoint[] = [
+      other.points[0],
+      other.points[other.points.length - 1],
+    ];
+    for (const jPt of candidatePts) {
+      const match = findPointOnPath(jPt, path, 0.1);
+      if (match) {
+        const s = cum[match.segmentIndex] + match.t * segLens[match.segmentIndex];
+        rawBoundaries.push({
+          s,
+          point: { ...jPt },
+          kind: 'junction',
+          label: '分岔交會點',
+        });
+      }
+    }
+  }
+
+  // 依弧長排序並合併幾乎重合的邊界（車站優先於交會點，交會點優先於端點）
+  const priority = { station: 3, junction: 2, endpoint: 1 } as const;
+  rawBoundaries.sort((a, b) => a.s - b.s);
+  const boundaries: SpanBoundary[] = [];
+  for (const b of rawBoundaries) {
+    const prev = boundaries[boundaries.length - 1];
+    if (prev && Math.abs(b.s - prev.s) <= 0.08) {
+      if (priority[b.kind] > priority[prev.kind]) {
+        boundaries[boundaries.length - 1] = b;
+      }
+    } else {
+      boundaries.push(b);
+    }
+  }
+  // 閉合環線檢查首尾 0 與 total 重合
+  if (
+    closed &&
+    boundaries.length > 1 &&
+    Math.abs(total - boundaries[boundaries.length - 1].s + boundaries[0].s) <= 0.08
+  ) {
+    const first = boundaries[0];
+    const last = boundaries[boundaries.length - 1];
+    if (priority[last.kind] > priority[first.kind]) {
+      boundaries[0] = { ...last, s: 0 };
+    }
+    boundaries.pop();
+  }
+
+  // 3) 計算包夾 sHit 的前後兩邊界
+  if (closed) {
+    if (boundaries.length < 2) {
+      return {
+        pathId: path.id,
+        lineId: path.lineId,
+        closed: true,
+        totalLen: total,
+        startBoundary: boundaries[0] ?? {
+          s: 0,
+          point: pts[0],
+          kind: 'endpoint',
+          label: '環線',
+        },
+        endBoundary: boundaries[0] ?? {
+          s: total,
+          point: pts[0],
+          kind: 'endpoint',
+          label: '環線',
+        },
+        spanPoints: [...pts, pts[0]],
+        isFullDelete: true,
+      };
+    }
+
+    let startIdx = boundaries.length - 1;
+    for (let i = 0; i < boundaries.length; i++) {
+      if (boundaries[i].s <= sHit + EPS) {
+        startIdx = i;
+      }
+    }
+    const endIdx = (startIdx + 1) % boundaries.length;
+    const startB = boundaries[startIdx];
+    const endB = boundaries[endIdx];
+    const spanPoints = extractClosedArcPolyline(pts, cum, segLens, startB.s, endB.s);
+    return {
+      pathId: path.id,
+      lineId: path.lineId,
+      closed: true,
+      totalLen: total,
+      startBoundary: startB,
+      endBoundary: endB,
+      spanPoints,
+      isFullDelete: false,
+    };
+  }
+
+  // 開放路徑
+  if (boundaries.length < 2) return null;
+  let idx = 0;
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    if (sHit >= boundaries[i].s - EPS && sHit <= boundaries[i + 1].s + EPS) {
+      idx = i;
+      break;
+    }
+  }
+  const startB = boundaries[idx];
+  const endB = boundaries[idx + 1];
+  const spanPoints = extractOpenSubPolyline(pts, cum, segLens, startB.s, endB.s);
+
+  return {
+    pathId: path.id,
+    lineId: path.lineId,
+    closed: false,
+    totalLen: total,
+    startBoundary: startB,
+    endBoundary: endB,
+    spanPoints,
+    isFullDelete: startB.s <= 0.05 && total - endB.s <= 0.05,
+  };
+}
+
+/** 執行「刪除前後兩站／分岔點之間線路」並完整保留兩端車站與剩餘路徑 */
+export function applyDeleteStationSpan(
+  prev: ProjectData,
+  span: StationSpanHit
+): ProjectData {
+  const path = prev.paths[span.pathId];
+  if (!path || path.points.length < 2) return prev;
+
+  const nextPaths: Record<string, RailPath> = { ...prev.paths };
+  delete nextPaths[path.id];
+
+  const { cum, segLens, total } = buildArcLengthTable(
+    path.points,
+    Boolean(path.closed)
+  );
+  const replacementIds: string[] = [];
+
+  if (span.isFullDelete) {
+    return rebindOrDetachJunctions(
+      { ...prev, paths: nextPaths },
+      path.id,
+      []
+    );
+  }
+
+  if (path.closed) {
+    // 環線剪掉兩站間一段 → 保留互補的開放弧段
+    const remainPts = extractClosedArcPolyline(
+      path.points,
+      cum,
+      segLens,
+      span.endBoundary.s,
+      span.startBoundary.s
+    );
+    if (remainPts.length >= 2) {
+      nextPaths[path.id] = {
+        ...path,
+        points: remainPts,
+        closed: undefined,
+        segmentOverrides: undefined,
+      };
+      replacementIds.push(path.id);
+    }
+    return rebindOrDetachJunctions(
+      { ...prev, paths: nextPaths },
+      path.id,
+      replacementIds
+    );
+  }
+
+  // 開放路徑：分別擷取前段 [0 -> startBoundary] 與後段 [endBoundary -> total]
+  const prefixPts =
+    span.startBoundary.s > 0.05
+      ? extractOpenSubPolyline(path.points, cum, segLens, 0, span.startBoundary.s)
+      : [];
+  const suffixPts =
+    total - span.endBoundary.s > 0.05
+      ? extractOpenSubPolyline(path.points, cum, segLens, span.endBoundary.s, total)
+      : [];
+
+  if (prefixPts.length >= 2 && !pointsEqual(prefixPts[0], prefixPts[prefixPts.length - 1])) {
+    nextPaths[path.id] = {
+      ...path,
+      points: prefixPts,
+      endJunction: null,
+      segmentOverrides: undefined,
+    };
+    replacementIds.push(path.id);
+  }
+
+  if (suffixPts.length >= 2 && !pointsEqual(suffixPts[0], suffixPts[suffixPts.length - 1])) {
+    const suffixId = replacementIds.length === 0 ? path.id : createId('path');
+    nextPaths[suffixId] = {
+      id: suffixId,
+      lineId: path.lineId,
+      points: suffixPts,
+      startJunction: null,
+      endJunction: path.endJunction ?? null,
+    };
+    replacementIds.push(suffixId);
+  }
+
+  return rebindOrDetachJunctions(
+    { ...prev, paths: nextPaths },
+    path.id,
+    replacementIds
+  );
+}
+
+function roundGrid(v: number): number {
+  const r = Math.round(v * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}

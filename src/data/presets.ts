@@ -278,7 +278,113 @@ export function createShowcasePaths(): ProjectData['paths'] {
   };
 }
 
-/** 建立全新專案初始資料（內附多樣式示範線網，可隨時一鍵清空） */
+/** 建立示範車站（完整展示 1×1 多樣式、共點轉乘與站間刪線範例） */
+export function createShowcaseStations(): ProjectData['stations'] {
+  return {
+    st_bl_west: {
+      id: 'st_bl_west',
+      x: -7,
+      y: 1,
+      style: 'circle-line',
+      badgeCode: 'BL07',
+      role: 'normal',
+      groupId: null,
+      label: { ...createDefaultLabel('板橋'), anchor: 'S' },
+    },
+    st_hub_center: {
+      id: 'st_hub_center',
+      x: 1,
+      y: 1,
+      style: 'badge',
+      badgeCode: 'BL12',
+      role: 'terminus',
+      groupId: null,
+      label: { ...createDefaultLabel('台北車站'), anchor: 'SE' },
+    },
+    st_bl_east: {
+      id: 'st_bl_east',
+      x: 10,
+      y: -2,
+      style: 'circle-line',
+      badgeCode: 'BL18',
+      role: 'terminus',
+      groupId: null,
+      label: { ...createDefaultLabel('市政府'), anchor: 'N' },
+    },
+    st_o_daqi: {
+      id: 'st_o_daqi',
+      x: 1,
+      y: 0,
+      style: 'circle-line',
+      badgeCode: 'O12',
+      role: 'normal',
+      groupId: null,
+      label: { ...createDefaultLabel('大橋頭'), anchor: 'NE' },
+    },
+    st_o_luzhou: {
+      id: 'st_o_luzhou',
+      x: -9,
+      y: -4,
+      style: 'circle-line',
+      badgeCode: 'O54',
+      role: 'terminus',
+      groupId: null,
+      label: { ...createDefaultLabel('蘆洲'), anchor: 'N' },
+    },
+    st_o_huilong: {
+      id: 'st_o_huilong',
+      x: -8,
+      y: 2,
+      style: 'circle-line',
+      badgeCode: 'O21',
+      role: 'normal',
+      groupId: null,
+      label: { ...createDefaultLabel('迴龍'), anchor: 'NW' },
+    },
+    st_g_north: {
+      id: 'st_g_north',
+      x: 1,
+      y: -5,
+      style: 'circle-black',
+      badgeCode: 'G15',
+      role: 'normal',
+      groupId: null,
+      label: { ...createDefaultLabel('松江南京'), anchor: 'E' },
+    },
+    st_tra_mid: {
+      id: 'st_tra_mid',
+      x: -4,
+      y: 5,
+      style: 'rounded-square',
+      badgeCode: 'TRA',
+      role: 'express',
+      groupId: null,
+      label: { ...createDefaultLabel('萬華車站'), anchor: 'S' },
+    },
+    st_tra_north: {
+      id: 'st_tra_north',
+      x: 6,
+      y: -5,
+      style: 'express-hollow',
+      badgeCode: 'TR2',
+      role: 'express',
+      groupId: null,
+      label: { ...createDefaultLabel('松山車站'), anchor: 'E' },
+    },
+    st_lrt_south: {
+      id: 'st_lrt_south',
+      x: 8,
+      y: 6,
+      style: 'minor',
+      badgeCode: 'V01',
+      role: 'normal',
+      groupId: null,
+      label: { ...createDefaultLabel('紅樹林'), anchor: 'E' },
+    },
+  };
+}
+
+/** 建立全新專案初始資料（內附多樣式示範線網與車站，可隨時一鍵清空） */
 export function createInitialProject(): ProjectData {
   return {
     version: 1,
@@ -294,7 +400,7 @@ export function createInitialProject(): ProjectData {
     },
     lines: createStarterLines(),
     paths: createShowcasePaths(),
-    stations: {},
+    stations: createShowcaseStations(),
     stationGroups: {},
     transferFrames: {},
   };

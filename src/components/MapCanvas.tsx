@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, LocateFixed } from 'lucide-react';
+import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
-import type { GridPoint, ProjectData } from '../types/map';
+import type { GridPoint, ProjectData, Station } from '../types/map';
 import {
   clientOffsetToGrid,
   GRID_UNIT,
@@ -21,7 +22,14 @@ import {
   applyMovePathVertex,
   applySlidePathSegment,
 } from '../utils/pathMutations';
+import {
+  findNearestGridPointOnLines,
+  findStationSpanOnPath,
+  type LineSnapResult,
+  type StationSpanHit,
+} from '../utils/stationGeometry';
 import { LinesLayer } from './LinesLayer';
+import { StationsLayer, StationSymbol } from './StationsLayer';
 
 interface MapCanvasProps {
   canvasContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -43,9 +51,7 @@ type DragSession =
       kind: 'vertex';
       pathId: string;
       vertexIndex: number;
-      /** 拖曳過程用來計算偏移的專案基準（中點插入後為已插點之狀態） */
       dragBase: ProjectData;
-      /** 放開滑鼠後寫入 Undo 歷史堆疊的快照（插入前或拖曳前之狀態） */
       historySnapshot: ProjectData;
       alwaysCommit: boolean;
       moved: boolean;
@@ -55,6 +61,12 @@ type DragSession =
       pathId: string;
       segIndex: number;
       startGrid: GridPoint;
+      baseProject: ProjectData;
+      moved: boolean;
+    }
+  | {
+      kind: 'station';
+      stationId: string;
       baseProject: ProjectData;
       moved: boolean;
     };
@@ -79,10 +91,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     commitDrawnPath,
     deletePathVertex,
     erasePathSegment,
+    placeStation,
+    deleteStation,
+    deleteStationSpan,
   } = useEditorStore();
 
-  const { viewport, activeTool, activeLineId, spacePressed, cursorGrid, selection } = state;
-  const { settings, lines, paths } = state.project;
+  const {
+    viewport,
+    activeTool,
+    activeLineId,
+    defaultStationStyle,
+    spacePressed,
+    cursorGrid,
+    selection,
+  } = state;
+  const { settings, lines, paths, stations } = state.project;
   const activeLine = lines[activeLineId];
 
   const [isPanning, setIsPanning] = useState(false);
@@ -98,21 +121,34 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     startPoint: GridPoint;
   } | null>(null);
 
-  // 局部修改拖曳狀態（頂點／整段平移／中點拉出新彎）
+  // 局部修改拖曳狀態（頂點／整段平移／車站滑動）
   const dragSessionRef = useRef<DragSession | null>(null);
 
-  // 橡皮擦懸停預覽
+  // 橡皮擦懸停預覽（線段或車站）
   const [eraserHover, setEraserHover] = useState<{
     pathId: string;
     segIndex: number;
   } | null>(null);
+  const [hoveredEraseStationId, setHoveredEraseStationId] = useState<string | null>(
+    null
+  );
 
-  // 切換工具或作用中路線時，自動清除進行中的拉線草稿與橡皮擦預覽
+  // 放站磁吸預覽
+  const [stationSnapPreview, setStationSnapPreview] =
+    useState<LineSnapResult | null>(null);
+
+  // 「站間線路刪除工具 (X)」懸停區間預覽
+  const [spanHover, setSpanHover] = useState<StationSpanHit | null>(null);
+
+  // 切換工具或作用中路線時重置各工具暫態預覽
   useEffect(() => {
     setDraftPoints([]);
     setFlipBend(false);
     drawPointerDownRef.current = null;
     setEraserHover(null);
+    setHoveredEraseStationId(null);
+    setStationSnapPreview(null);
+    setSpanHover(null);
   }, [activeTool, activeLineId]);
 
   // 首次掛載時自動將邏輯原點 (0, 0) 置中於畫布視口
@@ -198,7 +234,41 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     [canvasContainerRef, viewport, effectiveSnapStep]
   );
 
-  // 路徑點選／拖曳（由 LinesLayer 冒泡前觸發）
+  // 車站點擊／拖曳處理
+  const handleStationPointerDown = useCallback(
+    (stationId: string, e: React.PointerEvent<SVGGElement>) => {
+      if (spacePressed || e.button !== 0) return;
+
+      // 橡皮擦模式：直接移除該車站（不影響底層路線）
+      if (activeTool === 'eraser') {
+        e.stopPropagation();
+        deleteStation(stationId);
+        setHoveredEraseStationId(null);
+        return;
+      }
+
+      // 選取模式：選中車站並支援沿線磁吸滑動（按住 Shift 可自由脫離路線）
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [stationId],
+          groupIds: [],
+          transferFrameIds: [],
+        });
+        dragSessionRef.current = {
+          kind: 'station',
+          stationId,
+          baseProject: state.project,
+          moved: false,
+        };
+      }
+    },
+    [spacePressed, activeTool, deleteStation, setSelection, state.project]
+  );
+
+  // 路徑點選／拖曳處理
   const handlePathPointerDown = useCallback(
     (pathId: string, lineId: string, e: React.PointerEvent<SVGPathElement>) => {
       if (spacePressed || e.button !== 0) return;
@@ -206,10 +276,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const coords = getGridCoordsFromClient(e.clientX, e.clientY);
       if (!coords) return;
 
-      // 橡皮擦模式：直接刪除該線段
+      // 站間線路刪除工具 (X)：精準移除前後兩站／分岔點之間的整段區間
+      if (activeTool === 'delete-span') {
+        e.stopPropagation();
+        const path = paths[pathId];
+        if (!path) return;
+        const span = findStationSpanOnPath(path, coords.raw, paths, stations);
+        if (span) {
+          deleteStationSpan(span);
+          setSpanHover(null);
+        }
+        return;
+      }
+
+      // 橡皮擦模式：直接刪除該單一線段
       if (activeTool === 'eraser') {
         e.stopPropagation();
-        const hit = findNearestPathSegment(coords.raw, { [pathId]: paths[pathId] }, lines, 1.2);
+        const hit = findNearestPathSegment(
+          coords.raw,
+          { [pathId]: paths[pathId] },
+          lines,
+          1.2
+        );
         if (hit) {
           erasePathSegment(pathId, hit.segmentIndex);
           setEraserHover(null);
@@ -249,7 +337,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       activeTool,
       getGridCoordsFromClient,
       paths,
+      stations,
       lines,
+      deleteStationSpan,
       erasePathSegment,
       setActiveLineId,
       setSelection,
@@ -284,7 +374,36 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const coords = getGridCoordsFromClient(e.clientX, e.clientY);
     if (!coords) return;
 
-    // 1) 拉線工具（支援點擊折點與按住拖曳雙模式）
+    // 1) 放置車站工具 (S)：優先磁吸至既有路線上的網格點，點一下即新增車站
+    if (activeTool === 'station') {
+      e.preventDefault();
+      const snapRes = findNearestGridPointOnLines(
+        coords.raw,
+        paths,
+        lines,
+        effectiveSnapStep
+      );
+      placeStation(snapRes.point);
+      return;
+    }
+
+    // 2) 站間線路刪除工具 (X) 備援命中
+    if (activeTool === 'delete-span') {
+      const hit = findNearestPathSegment(coords.raw, paths, lines, 0.7);
+      if (hit) {
+        const path = paths[hit.pathId];
+        if (path) {
+          const span = findStationSpanOnPath(path, coords.raw, paths, stations);
+          if (span) {
+            deleteStationSpan(span);
+            setSpanHover(null);
+          }
+        }
+      }
+      return;
+    }
+
+    // 3) 拉線工具 (L)
     if (activeTool === 'draw-line' && activeLineId) {
       e.preventDefault();
       const pt = coords.snapped;
@@ -298,7 +417,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         };
       } else {
         const lastPt = draftPoints[draftPoints.length - 1];
-        // 重複點擊最後一點 → 結束並提交折線
         if (pointsEqual(pt, lastPt)) {
           if (draftPoints.length >= 2) {
             commitDrawnPath(activeLineId, draftPoints);
@@ -311,7 +429,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         const routed = computeOctilinearRoute(lastPt, pt, flipBend);
         const nextDraft = [...draftPoints, ...routed.slice(1)];
 
-        // 首尾閉合環線 → 直接完成提交
         if (nextDraft.length >= 4 && pointsEqual(pt, draftPoints[0])) {
           commitDrawnPath(activeLineId, nextDraft);
           setDraftPoints([]);
@@ -329,7 +446,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 2) 橡皮擦工具（點空白處備援命中測試）
+    // 4) 橡皮擦工具 (E) 備援命中
     if (activeTool === 'eraser') {
       const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
       if (hit) {
@@ -339,7 +456,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 3) 選取模式下點到空白畫布清除選取
+    // 5) 選取模式下點到空白畫布清除選取
     if (activeTool === 'select') {
       clearSelection();
     }
@@ -356,12 +473,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     const coords = getGridCoordsFromClient(e.clientX, e.clientY);
     if (!coords) return;
-    setCursorGrid(coords.snapped);
 
-    // 處理局部修改拖曳（頂點移動 / 整段平移）
+    // 處理局部修改拖曳（頂點移動 / 整段平移 / 車站沿線滑動）
     if (dragSessionRef.current) {
       const session = dragSessionRef.current;
       if (session.kind === 'vertex') {
+        setCursorGrid(coords.snapped);
         const nextProject = applyMovePathVertex(
           session.dragBase,
           session.pathId,
@@ -373,6 +490,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           setProjectSilent(() => nextProject);
         }
       } else if (session.kind === 'segment') {
+        setCursorGrid(coords.snapped);
         const dx = coords.snapped.x - session.startGrid.x;
         const dy = coords.snapped.y - session.startGrid.y;
         if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
@@ -386,11 +504,68 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           );
           setProjectSilent(() => nextProject);
         }
+      } else if (session.kind === 'station') {
+        // 拖曳車站：靠近線路自動沿線滑動，按住 Shift 可強制脫離路線自由放置
+        const targetPt = e.shiftKey
+          ? coords.snapped
+          : findNearestGridPointOnLines(
+              coords.raw,
+              session.baseProject.paths,
+              session.baseProject.lines,
+              effectiveSnapStep,
+              0.68
+            ).point;
+        setCursorGrid(targetPt);
+
+        const orig = session.baseProject.stations[session.stationId];
+        if (orig && !pointsEqual(orig, targetPt)) {
+          session.moved = true;
+          setProjectSilent(() => ({
+            ...session.baseProject,
+            stations: {
+              ...session.baseProject.stations,
+              [session.stationId]: {
+                ...orig,
+                x: targetPt.x,
+                y: targetPt.y,
+              },
+            },
+          }));
+        }
       }
       return;
     }
 
-    // 處理按住拖曳塗畫拉線（Drag-to-Paint）
+    // 放站模式即時線上磁吸預覽
+    if (activeTool === 'station') {
+      const snapRes = findNearestGridPointOnLines(
+        coords.raw,
+        paths,
+        lines,
+        effectiveSnapStep
+      );
+      setStationSnapPreview(snapRes);
+      setCursorGrid(snapRes.point);
+      return;
+    }
+
+    setCursorGrid(coords.snapped);
+
+    // 站間線路刪除工具 (X) 即時掃描兩站／分岔點區間高亮
+    if (activeTool === 'delete-span') {
+      const hit = findNearestPathSegment(coords.raw, paths, lines, 0.7);
+      if (hit) {
+        const path = paths[hit.pathId];
+        setSpanHover(
+          path ? findStationSpanOnPath(path, coords.raw, paths, stations) : null
+        );
+      } else {
+        setSpanHover(null);
+      }
+      return;
+    }
+
+    // 按住拖曳塗畫拉線（Drag-to-Paint）
     if (
       activeTool === 'draw-line' &&
       drawPointerDownRef.current?.active &&
@@ -408,12 +583,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 處理橡皮擦即時懸停高亮
+    // 橡皮擦懸停高亮
     if (activeTool === 'eraser') {
-      const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
-      setEraserHover(
-        hit ? { pathId: hit.pathId, segIndex: hit.segmentIndex } : null
-      );
+      if (hoveredEraseStationId) {
+        setEraserHover(null);
+      } else {
+        const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
+        setEraserHover(
+          hit ? { pathId: hit.pathId, segIndex: hit.segmentIndex } : null
+        );
+      }
     }
   };
 
@@ -427,7 +606,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 結束頂點或線段拖曳並寫入單步 Undo 歷史
+    // 結束頂點／線段／車站拖曳並寫入單步原子 Undo 歷史
     if (dragSessionRef.current) {
       const session = dragSessionRef.current;
       dragSessionRef.current = null;
@@ -456,10 +635,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (!isPanning) {
       setCursorGrid(null);
       setEraserHover(null);
+      setHoveredEraseStationId(null);
+      setStationSnapPreview(null);
+      setSpanHover(null);
     }
   };
 
-  // 點擊頂點控點開始拖曳
   const handleVertexPointerDown = (
     pathId: string,
     vertexIndex: number,
@@ -478,7 +659,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   };
 
-  // 按住中點把手拖曳 → 立即插入新轉折點並無縫拖動（單步原子 Undo）
   const handleMidpointPointerDown = (
     pathId: string,
     segIndex: number,
@@ -523,11 +703,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     settings.showGrid && effectiveSnapStep === 0.5 && minorStepPx >= 14;
 
   const cursorWorld = cursorGrid ? gridToWorld(cursorGrid) : null;
-  const showCellGuide =
-    cursorWorld !== null &&
-    !isPanning &&
-    !spacePressed &&
-    (activeTool === 'draw-line' || activeTool === 'station');
 
   // 拉線即時預覽點列與道岔交會偵測
   const draftPreviewPoints = useMemo(() => {
@@ -577,6 +752,31 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return buildSegmentLineD(p.points, eraserHover.segIndex, Boolean(p.closed));
   }, [eraserHover, paths]);
 
+  // 「站間線路刪除工具 (X)」懸停紅色預覽路徑
+  const spanHoverD = useMemo(() => {
+    if (!spanHover || spanHover.spanPoints.length < 2) return '';
+    return compileSimpleRoundedD(
+      spanHover.spanPoints,
+      settings.cornerRadius,
+      false
+    );
+  }, [spanHover, settings.cornerRadius]);
+
+  // 放站幽靈預覽用暫時車站物件
+  const previewStation: Station | null = useMemo(() => {
+    if (activeTool !== 'station' || !stationSnapPreview) return null;
+    return {
+      id: '__preview__',
+      x: stationSnapPreview.point.x,
+      y: stationSnapPreview.point.y,
+      style: defaultStationStyle,
+      badgeCode: stationSnapPreview.passingLines[0]?.code || 'ST',
+      role: 'normal',
+      groupId: null,
+      label: createDefaultLabel(''),
+    };
+  }, [activeTool, stationSnapPreview, defaultStationStyle]);
+
   const cursorClass = isPanning
     ? 'cursor-panning'
     : spacePressed
@@ -602,7 +802,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         onPointerLeave={handlePointerLeave}
       >
         <defs>
-          {/* 1 格主網格線 Pattern */}
           <pattern
             id="grid-minor-lines"
             width={minorStepPx}
@@ -620,7 +819,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             />
           </pattern>
 
-          {/* 每 5 格大網格參考線 Pattern */}
           <pattern
             id="grid-major-lines"
             width={majorStepPx}
@@ -638,7 +836,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             />
           </pattern>
 
-          {/* 圓點參考網格 Pattern */}
           <pattern
             id="grid-dots"
             width={minorStepPx}
@@ -659,7 +856,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             />
           </pattern>
 
-          {/* 半格（0.5）輔助點 Pattern */}
           <pattern
             id="grid-half-dots"
             width={minorStepPx}
@@ -713,7 +909,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           id="world-root"
           transform={`translate(${viewport.offsetX}, ${viewport.offsetY}) scale(${viewport.zoom})`}
         >
-          {/* 邏輯原點 (0, 0) 精準十字參考標記 */}
           {settings.showGrid && (
             <g id="origin-marker" pointerEvents="none" opacity={0.55}>
               <line
@@ -756,13 +951,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             onPathPointerDown={handlePathPointerDown}
           />
 
-          {/* 第 4 層：車站與合併站層（階段 4~5 實作） */}
-          <g id="layer-stations" />
+          {/* 第 4 層：車站與合併站層 */}
+          <StationsLayer
+            stations={stations}
+            paths={paths}
+            lines={lines}
+            settings={settings}
+            selectedStationIds={selection.stationIds}
+            hoveredEraseStationId={
+              activeTool === 'eraser' ? hoveredEraseStationId : null
+            }
+            onStationPointerDown={handleStationPointerDown}
+            onStationHover={
+              activeTool === 'eraser' ? setHoveredEraseStationId : undefined
+            }
+          />
 
           {/* 第 5 層：轉乘框外框層（階段 5 實作） */}
           <g id="layer-transfer-fg" />
 
-          {/* 第 6 層：站名與徽章層（階段 6 實作） */}
+          {/* 第 6 層：站名與徽章層（階段 6 升級獨立排版） */}
           <g id="layer-labels" />
 
           {/* 第 7 層：編輯互動覆蓋層 */}
@@ -805,7 +1013,46 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
-            {/* 橡皮擦懸停線段紅色預覽 */}
+            {/* 「站間線路刪除工具 (X)」前後兩站間區段紅色高亮與截斷點標記 */}
+            {spanHover && spanHoverD && (
+              <g pointerEvents="none">
+                <path
+                  d={spanHoverD}
+                  fill="none"
+                  stroke="#E11D48"
+                  strokeWidth={
+                    ((lines[spanHover.lineId]?.width ?? 1) * GRID_UNIT) + 8
+                  }
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity={0.32}
+                />
+                <path
+                  d={spanHoverD}
+                  fill="none"
+                  stroke="#E11D48"
+                  strokeWidth={3 / viewport.zoom}
+                  strokeDasharray={`${7 / viewport.zoom} ${4 / viewport.zoom}`}
+                  strokeLinecap="round"
+                />
+                {[spanHover.startBoundary, spanHover.endBoundary].map((b, i) => {
+                  const bw = gridToWorld(b.point);
+                  return (
+                    <circle
+                      key={`span-cut-${i}`}
+                      cx={bw.x}
+                      cy={bw.y}
+                      r={10 / viewport.zoom}
+                      fill="rgba(225, 29, 72, 0.16)"
+                      stroke="#E11D48"
+                      strokeWidth={2.2 / viewport.zoom}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
+            {/* 橡皮擦懸停單段紅色預覽 */}
             {eraserHoverD && (
               <path
                 d={eraserHoverD}
@@ -818,7 +1065,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               />
             )}
 
-            {/* 選取路徑之目前作用中線段高亮 */}
+            {/* 選取路徑之作用中線段高亮 */}
             {selectedSegmentD && (
               <path
                 d={selectedSegmentD}
@@ -831,10 +1078,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               />
             )}
 
-            {/* 選取路徑之局部修改控點（頂點拖曳＋雙擊刪除，中點拖曳插入新彎角） */}
+            {/* 選取路徑之局部修改控點 */}
             {selectedPath && (
               <g id="selected-path-handles">
-                {/* 中點插入把手 */}
                 {(() => {
                   const pts = selectedPath.points;
                   const segCount = selectedPath.closed ? pts.length : pts.length - 1;
@@ -873,7 +1119,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   return handles;
                 })()}
 
-                {/* 頂點拖曳把手 */}
                 {selectedPath.points.map((pt, idx) => {
                   const w = gridToWorld(pt);
                   return (
@@ -906,61 +1151,115 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </g>
             )}
 
-            {/* 即時網格吸附準心與純線路道岔感應環 */}
-            {cursorWorld && !isPanning && !spacePressed && (
+            {/* 放站工具 (S) 即時磁吸幽靈車站預覽 */}
+            {previewStation && stationSnapPreview && !isPanning && !spacePressed && (
               <g
-                transform={`translate(${cursorWorld.x}, ${cursorWorld.y})`}
+                transform={`translate(${stationSnapPreview.point.x * GRID_UNIT}, ${
+                  stationSnapPreview.point.y * GRID_UNIT
+                })`}
+                opacity={0.82}
                 pointerEvents="none"
               >
-                {hoveredAttachment && (
+                {stationSnapPreview.isOnLine && (
                   <circle
-                    r={13 / viewport.zoom}
-                    fill="rgba(14, 98, 198, 0.14)"
+                    r={GRID_UNIT * 0.62}
+                    fill="rgba(14, 98, 198, 0.12)"
                     stroke="#0E62C6"
-                    strokeWidth={2 / viewport.zoom}
+                    strokeWidth={1.8 / viewport.zoom}
                   />
                 )}
-                {showCellGuide && (
-                  <rect
-                    x={-GRID_UNIT / 2}
-                    y={-GRID_UNIT / 2}
-                    width={GRID_UNIT}
-                    height={GRID_UNIT}
-                    rx={activeTool === 'station' ? GRID_UNIT / 2 : 4}
-                    fill={
-                      activeTool === 'station'
-                        ? 'rgba(255, 255, 255, 0.72)'
-                        : 'rgba(14, 116, 204, 0.08)'
-                    }
-                    stroke={
-                      effectiveSnapStep === 0.5
-                        ? '#D97706'
-                        : activeLine?.color ?? '#0070BD'
-                    }
-                    strokeWidth={1.5 / viewport.zoom}
-                    strokeDasharray={`${4 / viewport.zoom} ${3 / viewport.zoom}`}
-                  />
-                )}
-                <circle
-                  r={3.5 / viewport.zoom}
-                  fill={effectiveSnapStep === 0.5 ? '#D97706' : '#0E62C6'}
-                  stroke="#FFFFFF"
-                  strokeWidth={1.4 / viewport.zoom}
+                <StationSymbol
+                  station={previewStation}
+                  passingLines={stationSnapPreview.passingLines}
                 />
               </g>
             )}
+
+            {/* 即時網格吸附準心與純線路道岔感應環（非放站模式時顯示） */}
+            {cursorWorld &&
+              !isPanning &&
+              !spacePressed &&
+              activeTool !== 'station' && (
+                <g
+                  transform={`translate(${cursorWorld.x}, ${cursorWorld.y})`}
+                  pointerEvents="none"
+                >
+                  {hoveredAttachment && (
+                    <circle
+                      r={13 / viewport.zoom}
+                      fill="rgba(14, 98, 198, 0.14)"
+                      stroke="#0E62C6"
+                      strokeWidth={2 / viewport.zoom}
+                    />
+                  )}
+                  {activeTool === 'draw-line' && (
+                    <rect
+                      x={-GRID_UNIT / 2}
+                      y={-GRID_UNIT / 2}
+                      width={GRID_UNIT}
+                      height={GRID_UNIT}
+                      rx={4}
+                      fill="rgba(14, 116, 204, 0.08)"
+                      stroke={
+                        effectiveSnapStep === 0.5
+                          ? '#D97706'
+                          : activeLine?.color ?? '#0070BD'
+                      }
+                      strokeWidth={1.5 / viewport.zoom}
+                      strokeDasharray={`${4 / viewport.zoom} ${3 / viewport.zoom}`}
+                    />
+                  )}
+                  <circle
+                    r={3.5 / viewport.zoom}
+                    fill={effectiveSnapStep === 0.5 ? '#D97706' : '#0E62C6'}
+                    stroke="#FFFFFF"
+                    strokeWidth={1.4 / viewport.zoom}
+                  />
+                </g>
+              )}
           </g>
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：顯示目前工具、拉線快捷提示或道岔感應 */}
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸或站間刪除區間 */}
       <div className="canvas-floating-pill" aria-live="polite">
         <span
           className="pill-dot"
-          style={{ backgroundColor: activeLine?.color ?? '#0070BD' }}
+          style={{
+            backgroundColor:
+              activeTool === 'delete-span'
+                ? '#E11D48'
+                : activeTool === 'station' &&
+                    stationSnapPreview?.passingLines[0]
+                  ? stationSnapPreview.passingLines[0].color
+                  : activeLine?.color ?? '#0070BD',
+          }}
         />
         <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
-        {activeTool === 'draw-line' && draftPoints.length > 0 ? (
+
+        {activeTool === 'delete-span' ? (
+          <>
+            <span>·</span>
+            <span>
+              {spanHover
+                ? `點擊刪除：${lines[spanHover.lineId]?.name ?? '路線'}（${
+                    spanHover.startBoundary.label
+                  } ↔ ${spanHover.endBoundary.label}）`
+                : '移至兩站之間線路上點擊，僅刪除該區間並保留兩端車站'}
+            </span>
+          </>
+        ) : activeTool === 'station' ? (
+          <>
+            <span>·</span>
+            <span>
+              {stationSnapPreview?.isOnLine
+                ? `已吸附：${stationSnapPreview.passingLines
+                    .map((l) => l.name)
+                    .join(' ＋ ')}（點擊直接放站）`
+                : '移近既有路線自動吸附線上格點，或點空白格獨立建站'}
+            </span>
+          </>
+        ) : activeTool === 'draw-line' && draftPoints.length > 0 ? (
           <>
             <span>·</span>
             <span>Tab 翻轉折彎 · 雙擊/右鍵/Enter 完成 · Backspace 退點 · Esc 取消</span>

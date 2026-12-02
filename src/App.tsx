@@ -41,6 +41,7 @@ const EditorWorkspace: React.FC = () => {
     zoomAt,
     centerOrigin,
     deletePath,
+    deleteStation,
   } = useEditorStore();
 
   const handleZoomByFactor = useCallback(
@@ -89,15 +90,18 @@ const EditorWorkspace: React.FC = () => {
         return;
       }
 
-      // 選取模式下按 Delete 刪除目前選中之路線路徑
-      if (
-        e.key === 'Delete' &&
-        state.activeTool === 'select' &&
-        state.selection.pathIds.length > 0
-      ) {
-        e.preventDefault();
-        state.selection.pathIds.forEach((pid) => deletePath(pid));
-        return;
+      // 選取模式下按 Delete 刪除目前選中之車站或路徑
+      if (e.key === 'Delete' && state.activeTool === 'select') {
+        if (state.selection.stationIds.length > 0) {
+          e.preventDefault();
+          state.selection.stationIds.forEach((sid) => deleteStation(sid));
+          return;
+        }
+        if (state.selection.pathIds.length > 0) {
+          e.preventDefault();
+          state.selection.pathIds.forEach((pid) => deletePath(pid));
+          return;
+        }
       }
 
       if (e.code === 'Space') {
@@ -158,7 +162,9 @@ const EditorWorkspace: React.FC = () => {
     handleResetView,
     state.activeTool,
     state.selection.pathIds,
+    state.selection.stationIds,
     deletePath,
+    deleteStation,
   ]);
 
   return (

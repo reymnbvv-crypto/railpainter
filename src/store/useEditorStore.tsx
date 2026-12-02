@@ -1,7 +1,9 @@
 import React, { createContext, useCallback, useContext, useMemo, useReducer } from 'react';
 import {
+  createDefaultLabel,
   createInitialProject,
   createShowcasePaths,
+  createShowcaseStations,
   createStarterLines,
   TRANSIT_COLOR_SWATCHES,
 } from '../data/presets';
@@ -15,9 +17,13 @@ import type {
   RailPath,
   SegmentOverride,
   SelectionState,
+  Station,
+  StationLabel,
+  StationVisualStyle,
   Viewport,
 } from '../types/map';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
+import { pointsEqual } from '../utils/octilinear';
 import {
   applyCommitDrawnPath,
   applyDeletePath,
@@ -25,6 +31,13 @@ import {
   applyErasePathSegment,
   applyInsertPathVertex,
 } from '../utils/pathMutations';
+import {
+  applyDeleteStationSpan,
+  generateNextBadgeCode,
+  getLinesPassingThroughPoint,
+  suggestBestLabelAnchor,
+  type StationSpanHit,
+} from '../utils/stationGeometry';
 
 const MAX_HISTORY = 80;
 
@@ -42,6 +55,8 @@ interface EditorState {
   future: ProjectData[];
   activeTool: EditorTool;
   activeLineId: string;
+  /** 放置車站工具目前選用之預設 1×1 樣式 */
+  defaultStationStyle: StationVisualStyle;
   /** 工具列選擇的吸附步進（1.0 整格 或 0.5 半格） */
   snapStep: GridSnapStep;
   /** 是否正按住 Alt 鍵（暫時反向切換整格／半格） */
@@ -69,6 +84,7 @@ type EditorAction =
   | { type: 'REDO' }
   | { type: 'SET_TOOL'; tool: EditorTool }
   | { type: 'SET_ACTIVE_LINE'; lineId: string }
+  | { type: 'SET_DEFAULT_STATION_STYLE'; style: StationVisualStyle }
   | { type: 'SET_SNAP_STEP'; step: GridSnapStep }
   | { type: 'SET_ALT_PRESSED'; pressed: boolean }
   | { type: 'SET_SPACE_PRESSED'; pressed: boolean }
@@ -88,6 +104,7 @@ function createInitialState(): EditorState {
     future: [],
     activeTool: 'select',
     activeLineId: firstLineId,
+    defaultStationStyle: 'circle-line',
     snapStep: 1,
     altPressed: false,
     spacePressed: false,
@@ -216,6 +233,9 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     case 'SET_ACTIVE_LINE':
       return { ...state, activeLineId: action.lineId };
 
+    case 'SET_DEFAULT_STATION_STYLE':
+      return { ...state, defaultStationStyle: action.style };
+
     case 'SET_SNAP_STEP':
       return { ...state, snapStep: action.step };
 
@@ -307,6 +327,21 @@ export interface EditorContextValue {
   deletePathVertex: (pathId: string, vertexIndex: number) => void;
   erasePathSegment: (pathId: string, segIndex: number) => void;
   deletePath: (pathId: string) => void;
+  /** 車站與站間線路刪除 */
+  setDefaultStationStyle: (style: StationVisualStyle) => void;
+  placeStation: (point: GridPoint, styleOverride?: StationVisualStyle) => void;
+  updateStation: (
+    stationId: string,
+    patch: Partial<Station>,
+    recordHistory?: boolean
+  ) => void;
+  updateStationLabel: (
+    stationId: string,
+    labelPatch: Partial<StationLabel>,
+    recordHistory?: boolean
+  ) => void;
+  deleteStation: (stationId: string) => void;
+  deleteStationSpan: (span: StationSpanHit) => void;
   loadShowcase: () => void;
   clearCanvasPaths: () => void;
   undo: () => void;
@@ -613,6 +648,152 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const setDefaultStationStyle = useCallback(
+    (style: StationVisualStyle) =>
+      dispatch({ type: 'SET_DEFAULT_STATION_STYLE', style }),
+    []
+  );
+
+  const placeStation = useCallback(
+    (point: GridPoint, styleOverride?: StationVisualStyle) => {
+      const existing = Object.values(state.project.stations).find((st) =>
+        pointsEqual(st, point, 0.08)
+      );
+      if (existing) {
+        dispatch({
+          type: 'SET_SELECTION',
+          selection: {
+            pathIds: [],
+            selectedSegmentIndex: null,
+            stationIds: [existing.id],
+            groupIds: [],
+            transferFrameIds: [],
+          },
+        });
+        return;
+      }
+
+      const newId = createId('st');
+      const style = styleOverride ?? state.defaultStationStyle;
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        nextSelection: {
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [newId],
+          groupIds: [],
+          transferFrameIds: [],
+        },
+        updater: (prev) => {
+          const passingLines = getLinesPassingThroughPoint(
+            point,
+            prev.paths,
+            prev.lines
+          );
+          const anchor = suggestBestLabelAnchor(point, prev.paths);
+          const badgeCode = generateNextBadgeCode(passingLines, prev.stations);
+          const count = Object.keys(prev.stations).length + 1;
+          const nextStation: Station = {
+            id: newId,
+            x: point.x,
+            y: point.y,
+            style,
+            badgeCode,
+            role: 'normal',
+            groupId: null,
+            label: {
+              ...createDefaultLabel(`車站 ${count}`),
+              anchor,
+            },
+          };
+          return {
+            ...prev,
+            stations: {
+              ...prev.stations,
+              [newId]: nextStation,
+            },
+          };
+        },
+      });
+    },
+    [state.project.stations, state.defaultStationStyle]
+  );
+
+  const updateStation = useCallback(
+    (stationId: string, patch: Partial<Station>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.stations[stationId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          stations: {
+            ...prev.stations,
+            [stationId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const updateStationLabel = useCallback(
+    (
+      stationId: string,
+      labelPatch: Partial<StationLabel>,
+      recordHistory = true
+    ) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.stations[stationId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          stations: {
+            ...prev.stations,
+            [stationId]: {
+              ...target,
+              label: { ...target.label, ...labelPatch },
+            },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const deleteStation = useCallback((stationId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => {
+        if (!prev.stations[stationId]) return prev;
+        const nextStations = { ...prev.stations };
+        delete nextStations[stationId];
+        return {
+          ...prev,
+          stations: nextStations,
+        };
+      },
+    });
+  }, []);
+
+  const deleteStationSpan = useCallback((span: StationSpanHit) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => applyDeleteStationSpan(prev, span),
+    });
+  }, []);
+
   const loadShowcase = useCallback(() => {
     dispatch({
       type: 'COMMIT_PROJECT',
@@ -622,6 +803,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ...prev,
         lines: createStarterLines(),
         paths: createShowcasePaths(),
+        stations: createShowcaseStations(),
       }),
     });
   }, []);
@@ -718,6 +900,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deletePathVertex,
       erasePathSegment,
       deletePath,
+      setDefaultStationStyle,
+      placeStation,
+      updateStation,
+      updateStationLabel,
+      deleteStation,
+      deleteStationSpan,
       loadShowcase,
       clearCanvasPaths,
       undo,
@@ -756,6 +944,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deletePathVertex,
       erasePathSegment,
       deletePath,
+      setDefaultStationStyle,
+      placeStation,
+      updateStation,
+      updateStationLabel,
+      deleteStation,
+      deleteStationSpan,
       loadShowcase,
       clearCanvasPaths,
       undo,
