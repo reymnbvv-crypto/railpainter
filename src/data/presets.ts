@@ -132,7 +132,153 @@ export function createStarterLines(): Record<string, RailLine> {
   };
 }
 
-/** 建立全新空白專案初始資料 */
+export interface RailwayStripePreset {
+  id: string;
+  label: string;
+  color: string;
+  secondaryColor: string;
+  outlineColor: string;
+}
+
+/** 常用雙色相間鐵路快速組合（黑白傳統鐵路／紅白特快／藍白新幹線／橘白高鐵／綠白觀光鐵道） */
+export const RAILWAY_STRIPE_PRESETS: RailwayStripePreset[] = [
+  {
+    id: 'jr-bw',
+    label: '黑白相間（傳統鐵路）',
+    color: '#1F2937',
+    secondaryColor: '#FFFFFF',
+    outlineColor: '#1F2937',
+  },
+  {
+    id: 'express-rw',
+    label: '紅白相間（特快／私鐵）',
+    color: '#DC2626',
+    secondaryColor: '#FFFFFF',
+    outlineColor: '#991B1B',
+  },
+  {
+    id: 'shinkansen-bw',
+    label: '藍白相間（新幹線）',
+    color: '#005BAC',
+    secondaryColor: '#FFFFFF',
+    outlineColor: '#003F7D',
+  },
+  {
+    id: 'hsr-ow',
+    label: '橘白相間（高鐵）',
+    color: '#E85D04',
+    secondaryColor: '#FFFFFF',
+    outlineColor: '#9A3412',
+  },
+  {
+    id: 'scenic-gw',
+    label: '綠白相間（地方鐵道）',
+    color: '#15803D',
+    secondaryColor: '#FFFFFF',
+    outlineColor: '#14532D',
+  },
+];
+
+/** 建立內建樣式示範路徑：完整展示 1.0 共線緊貼、北捷橘線平滑道岔分岔、黑白鐵路立體跨線與空心輕軌對稱 Y 分岔 */
+export function createShowcasePaths(): ProjectData['paths'] {
+  return {
+    // 藍線（1.0 實線）：於 y=1 與橘線（y=0）緊貼並排共線，東段 45° 斜向轉折
+    path_bl_main: {
+      id: 'path_bl_main',
+      lineId: 'line_bl',
+      points: [
+        { x: -10, y: 1 },
+        { x: 5, y: 1 },
+        { x: 8, y: -2 },
+        { x: 11, y: -2 },
+      ],
+    },
+    // 橘線主幹（1.0 實線）：與藍線共線緊貼，西行後向西南延伸（類似迴龍支線）
+    path_o_main: {
+      id: 'path_o_main',
+      lineId: 'line_o',
+      points: [
+        { x: 4, y: 6 },
+        { x: 4, y: 0 },
+        { x: -6, y: 0 },
+        { x: -9, y: 3 },
+      ],
+    },
+    // 橘線純線路道岔分岔（類似大橋頭往蘆洲支線，不需車站即可平滑切出）
+    path_o_branch: {
+      id: 'path_o_branch',
+      lineId: 'line_o',
+      points: [
+        { x: -2, y: 0 },
+        { x: -6, y: -4 },
+        { x: -10, y: -4 },
+      ],
+      startJunction: {
+        targetPathId: 'path_o_main',
+        turnMode: 'auto',
+      },
+    },
+    // 綠線（0.85 實線）：貫穿南北並 45° 斜出
+    path_g_main: {
+      id: 'path_g_main',
+      lineId: 'line_g',
+      points: [
+        { x: 1, y: -6 },
+        { x: 1, y: 3 },
+        { x: 4, y: 6 },
+        { x: 4, y: 8 },
+      ],
+    },
+    // 傳統鐵路（0.85 黑白相間＋bridgeHalo 跨線橋）：以立體跨越姿態斜穿核心路網
+    path_tra_main: {
+      id: 'path_tra_main',
+      lineId: 'line_tra',
+      points: [
+        { x: -8, y: 5 },
+        { x: -1, y: 5 },
+        { x: 6, y: -2 },
+        { x: 6, y: -6 },
+      ],
+    },
+    // 輕軌支線（0.7 空心雙線）：示範同路線分層合繪之無縫對稱 Y 字分岔
+    path_lrt_trunk: {
+      id: 'path_lrt_trunk',
+      lineId: 'line_lrt',
+      points: [
+        { x: 8, y: 7 },
+        { x: 8, y: 4 },
+      ],
+    },
+    path_lrt_left: {
+      id: 'path_lrt_left',
+      lineId: 'line_lrt',
+      points: [
+        { x: 8, y: 4 },
+        { x: 6, y: 2 },
+        { x: 4, y: 2 },
+      ],
+      startJunction: {
+        targetPathId: 'path_lrt_trunk',
+        turnMode: 'auto',
+      },
+    },
+    path_lrt_right: {
+      id: 'path_lrt_right',
+      lineId: 'line_lrt',
+      points: [
+        { x: 8, y: 4 },
+        { x: 10, y: 2 },
+        { x: 12, y: 2 },
+      ],
+      startJunction: {
+        targetPathId: 'path_lrt_trunk',
+        turnMode: 'auto',
+      },
+    },
+  };
+}
+
+/** 建立全新專案初始資料（內附多樣式示範線網，可隨時一鍵清空） */
 export function createInitialProject(): ProjectData {
   return {
     version: 1,
@@ -141,13 +287,13 @@ export function createInitialProject(): ProjectData {
       backgroundColor: '#FAFBFD',
       showGrid: true,
       gridStyle: 'lines',
-      cornerRadius: 0.65,
+      cornerRadius: 0.75,
       showSubNames: true,
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
     lines: createStarterLines(),
-    paths: {},
+    paths: createShowcasePaths(),
     stations: {},
     stationGroups: {},
     transferFrames: {},

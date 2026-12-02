@@ -1,15 +1,21 @@
 import React, { createContext, useCallback, useContext, useMemo, useReducer } from 'react';
-import { createInitialProject } from '../data/presets';
+import {
+  createInitialProject,
+  createShowcasePaths,
+  createStarterLines,
+  TRANSIT_COLOR_SWATCHES,
+} from '../data/presets';
 import type {
   EditorTool,
   GridPoint,
   GridSnapStep,
   MapSettings,
   ProjectData,
+  RailLine,
   SelectionState,
   Viewport,
 } from '../types/map';
-import { clamp, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
+import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
 
 const MAX_HISTORY = 80;
 
@@ -39,8 +45,9 @@ interface EditorState {
 }
 
 type EditorAction =
-  | { type: 'COMMIT_PROJECT'; updater: (prev: ProjectData) => ProjectData }
+  | { type: 'COMMIT_PROJECT'; updater: (prev: ProjectData) => ProjectData; nextActiveLineId?: string }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
+  | { type: 'UPDATE_LINE_SILENT'; lineId: string; patch: Partial<RailLine> }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'SET_TOOL'; tool: EditorTool }
@@ -83,11 +90,16 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       const nextProject = action.updater(state.project);
       if (nextProject === state.project) return state;
       const nextPast = [...state.past, state.project].slice(-MAX_HISTORY);
+      let nextActiveLineId = action.nextActiveLineId ?? state.activeLineId;
+      if (nextActiveLineId && !nextProject.lines[nextActiveLineId]) {
+        nextActiveLineId = Object.keys(nextProject.lines)[0] ?? '';
+      }
       return {
         ...state,
         project: nextProject,
         past: nextPast,
         future: [],
+        activeLineId: nextActiveLineId,
       };
     }
 
@@ -114,15 +126,34 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       };
     }
 
+    case 'UPDATE_LINE_SILENT': {
+      const target = state.project.lines[action.lineId];
+      if (!target) return state;
+      return {
+        ...state,
+        project: {
+          ...state.project,
+          lines: {
+            ...state.project.lines,
+            [action.lineId]: { ...target, ...action.patch },
+          },
+        },
+      };
+    }
+
     case 'UNDO': {
       if (state.past.length === 0) return state;
       const previous = state.past[state.past.length - 1];
       const nextPast = state.past.slice(0, -1);
+      const validLineId = previous.lines[state.activeLineId]
+        ? state.activeLineId
+        : Object.keys(previous.lines)[0] ?? '';
       return {
         ...state,
         project: previous,
         past: nextPast,
         future: [state.project, ...state.future].slice(0, MAX_HISTORY),
+        activeLineId: validLineId,
         selection: EMPTY_SELECTION,
       };
     }
@@ -130,11 +161,15 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     case 'REDO': {
       if (state.future.length === 0) return state;
       const [next, ...restFuture] = state.future;
+      const validLineId = next.lines[state.activeLineId]
+        ? state.activeLineId
+        : Object.keys(next.lines)[0] ?? '';
       return {
         ...state,
         project: next,
         past: [...state.past, state.project].slice(-MAX_HISTORY),
         future: restFuture,
+        activeLineId: validLineId,
         selection: EMPTY_SELECTION,
       };
     }
@@ -213,6 +248,14 @@ export interface EditorContextValue {
   commitProject: (updater: (prev: ProjectData) => ProjectData) => void;
   updateSettings: (patch: Partial<MapSettings>, recordHistory?: boolean) => void;
   toggleGrid: () => void;
+  /** 路線管理 CRUD */
+  addLine: () => void;
+  updateLine: (lineId: string, patch: Partial<RailLine>, recordHistory?: boolean) => void;
+  duplicateLine: (lineId: string) => void;
+  deleteLine: (lineId: string) => void;
+  moveLineOrder: (lineId: string, direction: 'up' | 'down') => void;
+  loadShowcase: () => void;
+  clearCanvasPaths: () => void;
   undo: () => void;
   redo: () => void;
   setTool: (tool: EditorTool) => void;
@@ -259,6 +302,174 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       recordHistory: false,
     });
   }, [state.project.settings.showGrid]);
+
+  const addLine = useCallback(() => {
+    const newId = createId('line');
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextActiveLineId: newId,
+      updater: (prev) => {
+        const existing = Object.values(prev.lines);
+        const usedColors = new Set(existing.map((l) => l.color.toUpperCase()));
+        const unusedSwatch =
+          TRANSIT_COLOR_SWATCHES.find((s) => !usedColors.has(s.hex.toUpperCase())) ??
+          TRANSIT_COLOR_SWATCHES[existing.length % TRANSIT_COLOR_SWATCHES.length];
+        const maxZ = existing.reduce((acc, l) => Math.max(acc, l.zIndex), 0);
+        const indexNum = existing.length + 1;
+
+        const nextLine: RailLine = {
+          id: newId,
+          name: `新路線 ${indexNum}`,
+          code: `L${indexNum}`,
+          color: unusedSwatch.hex,
+          secondaryColor: '#FFFFFF',
+          outlineColor: '#1E293B',
+          width: 1,
+          style: 'solid',
+          stripeLength: 1,
+          zIndex: maxZ + 10,
+          bridgeHalo: false,
+          visible: true,
+        };
+
+        return {
+          ...prev,
+          lines: {
+            ...prev.lines,
+            [newId]: nextLine,
+          },
+        };
+      },
+    });
+  }, []);
+
+  const updateLine = useCallback(
+    (lineId: string, patch: Partial<RailLine>, recordHistory = true) => {
+      if (!recordHistory) {
+        dispatch({ type: 'UPDATE_LINE_SILENT', lineId, patch });
+        return;
+      }
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const target = prev.lines[lineId];
+          if (!target) return prev;
+          return {
+            ...prev,
+            lines: {
+              ...prev.lines,
+              [lineId]: { ...target, ...patch },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const duplicateLine = useCallback((lineId: string) => {
+    const newId = createId('line');
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextActiveLineId: newId,
+      updater: (prev) => {
+        const source = prev.lines[lineId];
+        if (!source) return prev;
+        const maxZ = Object.values(prev.lines).reduce(
+          (acc, l) => Math.max(acc, l.zIndex),
+          0
+        );
+        return {
+          ...prev,
+          lines: {
+            ...prev.lines,
+            [newId]: {
+              ...source,
+              id: newId,
+              name: `${source.name}（複製）`,
+              zIndex: maxZ + 10,
+            },
+          },
+        };
+      },
+    });
+  }, []);
+
+  const deleteLine = useCallback((lineId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        if (!prev.lines[lineId]) return prev;
+        const nextLines = { ...prev.lines };
+        delete nextLines[lineId];
+
+        // 同步清除隸屬於該路線的所有路徑，避免殘留孤立路徑
+        const nextPaths: ProjectData['paths'] = {};
+        for (const [pid, path] of Object.entries(prev.paths)) {
+          if (path.lineId !== lineId) {
+            nextPaths[pid] = path;
+          }
+        }
+        return {
+          ...prev,
+          lines: nextLines,
+          paths: nextPaths,
+        };
+      },
+    });
+  }, []);
+
+  const moveLineOrder = useCallback((lineId: string, direction: 'up' | 'down') => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const ordered = Object.values(prev.lines).sort((a, b) => a.zIndex - b.zIndex);
+        const idx = ordered.findIndex((l) => l.id === lineId);
+        if (idx === -1) return prev;
+        // 'up' 代表移至更上層（zIndex 變大），'down' 代表移至更下層（zIndex 變小）
+        const swapIdx = direction === 'up' ? idx + 1 : idx - 1;
+        if (swapIdx < 0 || swapIdx >= ordered.length) return prev;
+
+        const nextOrder = [...ordered];
+        [nextOrder[idx], nextOrder[swapIdx]] = [nextOrder[swapIdx], nextOrder[idx]];
+
+        const nextLines: Record<string, RailLine> = {};
+        nextOrder.forEach((line, i) => {
+          nextLines[line.id] = { ...line, zIndex: (i + 1) * 10 };
+        });
+
+        return {
+          ...prev,
+          lines: nextLines,
+        };
+      },
+    });
+  }, []);
+
+  const loadShowcase = useCallback(() => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextActiveLineId: 'line_o',
+      updater: (prev) => ({
+        ...prev,
+        lines: createStarterLines(),
+        paths: createShowcasePaths(),
+      }),
+    });
+  }, []);
+
+  const clearCanvasPaths = useCallback(() => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => ({
+        ...prev,
+        paths: {},
+        stations: {},
+        stationGroups: {},
+        transferFrames: {},
+      }),
+    });
+  }, []);
 
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
@@ -324,6 +535,13 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       commitProject,
       updateSettings,
       toggleGrid,
+      addLine,
+      updateLine,
+      duplicateLine,
+      deleteLine,
+      moveLineOrder,
+      loadShowcase,
+      clearCanvasPaths,
       undo,
       redo,
       setTool,
@@ -346,6 +564,13 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       commitProject,
       updateSettings,
       toggleGrid,
+      addLine,
+      updateLine,
+      duplicateLine,
+      deleteLine,
+      moveLineOrder,
+      loadShowcase,
+      clearCanvasPaths,
       undo,
       redo,
       setTool,

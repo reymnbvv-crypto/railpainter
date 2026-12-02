@@ -1,9 +1,47 @@
-import React from 'react';
+import React, { useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Eye,
+  EyeOff,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  RAILWAY_STRIPE_PRESETS,
+  TRANSIT_COLOR_SWATCHES,
+  type ColorSwatch,
+} from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
-import type { RailLine } from '../types/map';
+import type {
+  LineVisualStyle,
+  LineWidthScale,
+  RailLine,
+} from '../types/map';
 
-const STYLE_LABELS: Record<RailLine['style'], string> = {
-  solid: '純色實線',
+const STYLE_OPTIONS: { value: LineVisualStyle; label: string; desc: string }[] = [
+  { value: 'solid', label: '純色實線', desc: '捷運／地鐵' },
+  { value: 'striped', label: '雙色鐵路', desc: '黑白／紅白相間' },
+  { value: 'hollow', label: '空心雙線', desc: '輕軌／高架／興建' },
+  { value: 'dashed', label: '虛線', desc: '規劃中／渡輪' },
+];
+
+const WIDTH_OPTIONS: { value: LineWidthScale; label: string; hint: string }[] = [
+  { value: 1, label: '1.0', hint: '緊貼共線' },
+  { value: 0.85, label: '0.85', hint: '次幹細縫' },
+  { value: 0.7, label: '0.7', hint: '輕軌／斜貼' },
+];
+
+const SWATCH_GROUPS: { id: 'taipei' | 'tokyo' | 'rail'; label: string }[] = [
+  { id: 'taipei', label: '北捷色' },
+  { id: 'tokyo', label: '東京色' },
+  { id: 'rail', label: '鐵路與通用' },
+];
+
+const STYLE_LABELS: Record<LineVisualStyle, string> = {
+  solid: '純色',
   striped: '雙色鐵路',
   hollow: '空心雙線',
   dashed: '虛線',
@@ -51,159 +89,626 @@ function renderLinePreviewSwatch(line: RailLine) {
 }
 
 export const InspectorPanel: React.FC = () => {
-  const { state, setActiveLineId, updateSettings } = useEditorStore();
-  const { settings, lines } = state.project;
-  const sortedLines = Object.values(lines).sort((a, b) => a.zIndex - b.zIndex);
+  const {
+    state,
+    setActiveLineId,
+    updateSettings,
+    addLine,
+    updateLine,
+    duplicateLine,
+    deleteLine,
+    moveLineOrder,
+    loadShowcase,
+    clearCanvasPaths,
+  } = useEditorStore();
+
+  const [activeTab, setActiveTab] = useState<'lines' | 'canvas'>('lines');
+  const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
+
+  const { settings, lines, paths } = state.project;
+  // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
+  const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
+  const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
+
+  const pathCountByLine = Object.values(paths).reduce<Record<string, number>>(
+    (acc, p) => {
+      acc[p.lineId] = (acc[p.lineId] ?? 0) + 1;
+      return acc;
+    },
+    {}
+  );
+
+  const visibleSwatches: ColorSwatch[] = TRANSIT_COLOR_SWATCHES.filter((s) =>
+    swatchGroup === 'rail'
+      ? s.group === 'rail' || s.group === 'general'
+      : s.group === swatchGroup
+  );
 
   return (
     <aside className="inspector" aria-label="路線與畫布設定面板">
+      {/* 面板頂部分頁切換 */}
+      <div className="inspector-tabs" role="tablist">
+        <button
+          id="tab-inspector-lines"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'lines'}
+          className={`inspector-tab-btn ${activeTab === 'lines' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('lines')}
+        >
+          路線與樣式
+          <span className="tab-count">{displayLines.length}</span>
+        </button>
+        <button
+          id="tab-inspector-canvas"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'canvas'}
+          className={`inspector-tab-btn ${activeTab === 'canvas' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('canvas')}
+        >
+          畫布與快捷鍵
+        </button>
+      </div>
+
       <div className="inspector-scroll">
-        {/* 路線清單預覽 */}
-        <section className="panel-section">
-          <div className="panel-heading">
-            <span>預設路線組</span>
-            <span>{sortedLines.length} 條</span>
-          </div>
-          <div className="line-list">
-            {sortedLines.map((line) => {
-              const isSelected = state.activeLineId === line.id;
-              return (
+        {activeTab === 'lines' ? (
+          <>
+            {/* 1. 路線圖層清單（上層在上、下層在下） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>路線圖層（上 → 下）</span>
                 <button
-                  key={line.id}
+                  id="btn-add-line"
                   type="button"
-                  className={`line-row ${isSelected ? 'is-selected' : ''}`}
-                  onClick={() => setActiveLineId(line.id)}
+                  className="mini-action-btn is-primary"
+                  onClick={addLine}
+                  title="新增一條路線"
                 >
-                  {renderLinePreviewSwatch(line)}
-                  <div className="line-row-info">
-                    <span className="line-row-name">{line.name}</span>
-                    <span className="line-row-meta">
-                      {STYLE_LABELS[line.style]} · 寬度 {line.width}
-                    </span>
-                  </div>
-                  <span
-                    className="line-code-chip"
-                    style={{ backgroundColor: line.color }}
-                  >
-                    {line.code}
-                  </span>
+                  <Plus size={13} />
+                  <span>新增路線</span>
                 </button>
-              );
-            })}
-          </div>
-        </section>
+              </div>
 
-        {/* 畫布與網格設定 */}
-        <section className="panel-section">
-          <div className="panel-heading">
-            <span>畫布與網格設定</span>
-          </div>
+              <div className="line-list">
+                {displayLines.map((line, idx) => {
+                  const isSelected = activeLine?.id === line.id;
+                  const count = pathCountByLine[line.id] ?? 0;
+                  return (
+                    <div
+                      key={line.id}
+                      className={`line-row ${isSelected ? 'is-selected' : ''} ${
+                        !line.visible ? 'is-hidden' : ''
+                      }`}
+                      onClick={() => setActiveLineId(line.id)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveLineId(line.id);
+                        }
+                      }}
+                    >
+                      {renderLinePreviewSwatch(line)}
 
-          <div className="field-row">
-            <span className="field-label">顯示網格參考線</span>
-            <button
-              id="toggle-show-grid"
-              type="button"
-              role="switch"
-              aria-checked={settings.showGrid}
-              className={`toggle-switch ${settings.showGrid ? 'is-on' : ''}`}
-              onClick={() => updateSettings({ showGrid: !settings.showGrid })}
-            />
-          </div>
+                      <div className="line-row-info">
+                        <span className="line-row-name">{line.name}</span>
+                        <span className="line-row-meta">
+                          {STYLE_LABELS[line.style]} · {line.width}格
+                          {count > 0 ? ` · ${count}段` : ''}
+                        </span>
+                      </div>
 
-          <div className="field-row">
-            <span className="field-label">畫布背景色</span>
-            <label className="color-input-btn">
-              <input
-                id="input-bg-color"
-                type="color"
-                value={settings.backgroundColor}
-                onChange={(e) =>
-                  updateSettings({ backgroundColor: e.target.value }, true)
-                }
-              />
-              <span>{settings.backgroundColor.toUpperCase()}</span>
-            </label>
-          </div>
+                      <span
+                        className="line-code-chip"
+                        style={{ backgroundColor: line.color }}
+                      >
+                        {line.code || '—'}
+                      </span>
 
-          <div className="field-row">
-            <span className="field-label">預設轉彎圓角</span>
-            <div className="range-group">
-              <input
-                id="input-corner-radius"
-                type="range"
-                min={0}
-                max={1.2}
-                step={0.05}
-                value={settings.cornerRadius}
-                onChange={(e) =>
-                  updateSettings(
-                    { cornerRadius: parseFloat(e.target.value) },
-                    false
-                  )
-                }
-              />
-              <span className="mono-val">{settings.cornerRadius.toFixed(2)}</span>
+                      <div
+                        className="line-row-actions"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          title={line.visible ? '隱藏此路線' : '顯示此路線'}
+                          onClick={() =>
+                            updateLine(line.id, { visible: !line.visible }, false)
+                          }
+                        >
+                          {line.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          title="移至上一層（較上方繪製）"
+                          disabled={idx === 0}
+                          onClick={() => moveLineOrder(line.id, 'up')}
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          title="移至下一層（較下方繪製）"
+                          disabled={idx === displayLines.length - 1}
+                          onClick={() => moveLineOrder(line.id, 'down')}
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 2. 選中路線樣式編輯器 */}
+            {activeLine ? (
+              <section className="panel-section">
+                <div className="panel-heading">
+                  <span>編輯路線屬性</span>
+                  <div className="inline-actions">
+                    <button
+                      id="btn-duplicate-line"
+                      type="button"
+                      className="row-icon-btn"
+                      title="複製此路線設定"
+                      onClick={() => duplicateLine(activeLine.id)}
+                    >
+                      <Copy size={13} />
+                    </button>
+                    <button
+                      id="btn-delete-line"
+                      type="button"
+                      className="row-icon-btn is-danger"
+                      title="刪除此路線與其全部路徑"
+                      disabled={displayLines.length <= 1}
+                      onClick={() => deleteLine(activeLine.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 名稱與代號 */}
+                <div className="name-code-grid">
+                  <label className="stacked-field">
+                    <span>路線名稱</span>
+                    <input
+                      id="input-line-name"
+                      type="text"
+                      className="text-input"
+                      value={activeLine.name}
+                      onChange={(e) =>
+                        updateLine(activeLine.id, { name: e.target.value }, false)
+                      }
+                    />
+                  </label>
+                  <label className="stacked-field">
+                    <span>代號</span>
+                    <input
+                      id="input-line-code"
+                      type="text"
+                      className="text-input mono-input"
+                      maxLength={6}
+                      value={activeLine.code}
+                      onChange={(e) =>
+                        updateLine(
+                          activeLine.id,
+                          { code: e.target.value.toUpperCase() },
+                          false
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+
+                {/* 線路寬度：1.0 / 0.85 / 0.7 */}
+                <div className="stacked-field">
+                  <span>線路寬度（以 1 格網格為基準）</span>
+                  <div className="width-selector-grid">
+                    {WIDTH_OPTIONS.map((opt) => {
+                      const isActive = activeLine.width === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`width-option-btn ${isActive ? 'is-active' : ''}`}
+                          onClick={() =>
+                            updateLine(activeLine.id, { width: opt.value }, true)
+                          }
+                        >
+                          <span
+                            className="width-bar-sample"
+                            style={{
+                              height: `${Math.round(opt.value * 10)}px`,
+                              backgroundColor: activeLine.color,
+                            }}
+                          />
+                          <span className="width-option-num">{opt.label}</span>
+                          <span className="width-option-hint">{opt.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 線路樣式：純色 / 雙色鐵路 / 空心雙線 / 虛線 */}
+                <div className="stacked-field">
+                  <span>線路樣式</span>
+                  <div className="style-selector-grid">
+                    {STYLE_OPTIONS.map((opt) => {
+                      const isActive = activeLine.style === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`style-option-btn ${isActive ? 'is-active' : ''}`}
+                          onClick={() =>
+                            updateLine(activeLine.id, { style: opt.value }, true)
+                          }
+                        >
+                          <span className="style-option-title">{opt.label}</span>
+                          <span className="style-option-desc">{opt.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 雙色相間鐵路專屬設定 */}
+                {activeLine.style === 'striped' && (
+                  <div className="subcard">
+                    <div className="subcard-title">鐵路雙色相間快速預設</div>
+                    <div className="railway-preset-row">
+                      {RAILWAY_STRIPE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className="railway-preset-chip"
+                          title={preset.label}
+                          onClick={() =>
+                            updateLine(
+                              activeLine.id,
+                              {
+                                color: preset.color,
+                                secondaryColor: preset.secondaryColor,
+                                outlineColor: preset.outlineColor,
+                              },
+                              true
+                            )
+                          }
+                        >
+                          <span
+                            className="railway-preset-bar"
+                            style={{
+                              borderColor: preset.outlineColor,
+                              background: `repeating-linear-gradient(90deg, ${preset.color} 0 5px, ${preset.secondaryColor} 5px 10px)`,
+                            }}
+                          />
+                          <span>{preset.label.split('（')[0]}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="dual-color-row">
+                      <label className="field-row">
+                        <span className="field-label">相間副色</span>
+                        <span className="color-input-btn">
+                          <input
+                            type="color"
+                            value={activeLine.secondaryColor}
+                            onChange={(e) =>
+                              updateLine(
+                                activeLine.id,
+                                { secondaryColor: e.target.value },
+                                false
+                              )
+                            }
+                          />
+                          <span>{activeLine.secondaryColor.toUpperCase()}</span>
+                        </span>
+                      </label>
+
+                      <label className="field-row">
+                        <span className="field-label">鐵軌外框</span>
+                        <span className="color-input-btn">
+                          <input
+                            type="color"
+                            value={activeLine.outlineColor}
+                            onChange={(e) =>
+                              updateLine(
+                                activeLine.id,
+                                { outlineColor: e.target.value },
+                                false
+                              )
+                            }
+                          />
+                          <span>{activeLine.outlineColor.toUpperCase()}</span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {/* 相間或虛線節距調整 */}
+                {(activeLine.style === 'striped' ||
+                  activeLine.style === 'dashed') && (
+                  <div className="field-row">
+                    <span className="field-label">
+                      {activeLine.style === 'striped' ? '條紋節距' : '虛線節距'}
+                    </span>
+                    <div className="range-group">
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.2}
+                        step={0.1}
+                        value={activeLine.stripeLength}
+                        onChange={(e) =>
+                          updateLine(
+                            activeLine.id,
+                            { stripeLength: parseFloat(e.target.value) },
+                            false
+                          )
+                        }
+                      />
+                      <span className="mono-val">
+                        {activeLine.stripeLength.toFixed(1)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* 主色取色與經典軌道色票 */}
+                <div className="stacked-field">
+                  <div className="field-row">
+                    <span className="field-label">路線主色</span>
+                    <label className="color-input-btn">
+                      <input
+                        id="input-line-color"
+                        type="color"
+                        value={activeLine.color}
+                        onChange={(e) =>
+                          updateLine(
+                            activeLine.id,
+                            { color: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>{activeLine.color.toUpperCase()}</span>
+                    </label>
+                  </div>
+
+                  <div className="swatch-group-tabs">
+                    {SWATCH_GROUPS.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        className={`swatch-tab ${swatchGroup === g.id ? 'is-active' : ''}`}
+                        onClick={() => setSwatchGroup(g.id)}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="swatch-grid">
+                    {visibleSwatches.map((swatch) => {
+                      const isMatch =
+                        activeLine.color.toUpperCase() ===
+                        swatch.hex.toUpperCase();
+                      return (
+                        <button
+                          key={swatch.hex}
+                          type="button"
+                          className={`swatch-dot ${isMatch ? 'is-active' : ''}`}
+                          style={{ backgroundColor: swatch.hex }}
+                          title={`${swatch.name} (${swatch.hex})`}
+                          aria-label={swatch.name}
+                          onClick={() =>
+                            updateLine(activeLine.id, { color: swatch.hex }, true)
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 跨線立體交叉白色描邊 */}
+                <div className="field-row">
+                  <span
+                    className="field-label"
+                    title="交叉時於本路線外側加上背景色外描邊，清楚呈現上下立體跨越效果"
+                  >
+                    立體跨線外描邊（過橋）
+                  </span>
+                  <button
+                    id="toggle-bridge-halo"
+                    type="button"
+                    role="switch"
+                    aria-checked={activeLine.bridgeHalo}
+                    className={`toggle-switch ${activeLine.bridgeHalo ? 'is-on' : ''}`}
+                    onClick={() =>
+                      updateLine(
+                        activeLine.id,
+                        { bridgeHalo: !activeLine.bridgeHalo },
+                        true
+                      )
+                    }
+                  />
+                </div>
+              </section>
+            ) : null}
+
+            {/* 快速圓角調整與示範重置 */}
+            <section className="panel-section">
+              <div className="field-row">
+                <span className="field-label">全域轉彎圓角</span>
+                <div className="range-group">
+                  <input
+                    id="input-corner-radius-quick"
+                    type="range"
+                    min={0}
+                    max={1.4}
+                    step={0.05}
+                    value={settings.cornerRadius}
+                    onChange={(e) =>
+                      updateSettings(
+                        { cornerRadius: parseFloat(e.target.value) },
+                        false
+                      )
+                    }
+                  />
+                  <span className="mono-val">
+                    {settings.cornerRadius.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="demo-actions-row">
+                <button
+                  id="btn-load-showcase"
+                  type="button"
+                  className="secondary-btn"
+                  onClick={loadShowcase}
+                >
+                  <Sparkles size={13} />
+                  <span>重載樣式示範</span>
+                </button>
+                <button
+                  id="btn-clear-canvas"
+                  type="button"
+                  className="secondary-btn"
+                  onClick={clearCanvasPaths}
+                >
+                  <span>清空畫布</span>
+                </button>
+              </div>
+            </section>
+          </>
+        ) : (
+          <>
+            {/* 畫布與網格設定分頁 */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>畫布與網格設定</span>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">顯示網格參考線</span>
+                <button
+                  id="toggle-show-grid"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showGrid}
+                  className={`toggle-switch ${settings.showGrid ? 'is-on' : ''}`}
+                  onClick={() => updateSettings({ showGrid: !settings.showGrid })}
+                />
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">畫布背景色</span>
+                <label className="color-input-btn">
+                  <input
+                    id="input-bg-color"
+                    type="color"
+                    value={settings.backgroundColor}
+                    onChange={(e) =>
+                      updateSettings({ backgroundColor: e.target.value }, true)
+                    }
+                  />
+                  <span>{settings.backgroundColor.toUpperCase()}</span>
+                </label>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">預設轉彎圓角</span>
+                <div className="range-group">
+                  <input
+                    id="input-corner-radius"
+                    type="range"
+                    min={0}
+                    max={1.4}
+                    step={0.05}
+                    value={settings.cornerRadius}
+                    onChange={(e) =>
+                      updateSettings(
+                        { cornerRadius: parseFloat(e.target.value) },
+                        false
+                      )
+                    }
+                  />
+                  <span className="mono-val">
+                    {settings.cornerRadius.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">移線自動帶動車站</span>
+                <button
+                  id="toggle-move-stations"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.moveStationsWithLine}
+                  className={`toggle-switch ${
+                    settings.moveStationsWithLine ? 'is-on' : ''
+                  }`}
+                  onClick={() =>
+                    updateSettings({
+                      moveStationsWithLine: !settings.moveStationsWithLine,
+                    })
+                  }
+                />
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">顯示副站名（英文）</span>
+                <button
+                  id="toggle-sub-names"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showSubNames}
+                  className={`toggle-switch ${settings.showSubNames ? 'is-on' : ''}`}
+                  onClick={() =>
+                    updateSettings({ showSubNames: !settings.showSubNames })
+                  }
+                />
+              </div>
+            </section>
+
+            {/* 常用快捷鍵速查 */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>常用快捷鍵</span>
+              </div>
+              <div className="shortcut-grid">
+                <span>開關網格參考線</span>
+                <span className="kbd">G</span>
+                <span>暫時切換 0.5 半格吸附</span>
+                <span className="kbd">按住 Alt</span>
+                <span>平移畫布</span>
+                <span className="kbd">空白鍵 / 右鍵</span>
+                <span>游標中心縮放</span>
+                <span className="kbd">滑鼠滾輪</span>
+                <span>重置視角回原點</span>
+                <span className="kbd">0</span>
+                <span>復原 / 重做</span>
+                <span className="kbd">Ctrl+Z / Y</span>
+              </div>
+            </section>
+
+            <div className="stage-note">
+              階段 2 已完成：點擊畫布上任一條示範路線即可即時切換顏色、線寬（1 / 0.85 / 0.7）、雙色鐵路／空心雙線樣式、過橋描邊與圖層順序；下一步（階段 3）將啟用 8 方位智慧拉線與局部修改工具！
             </div>
-          </div>
-
-          <div className="field-row">
-            <span className="field-label">移線自動帶動車站</span>
-            <button
-              id="toggle-move-stations"
-              type="button"
-              role="switch"
-              aria-checked={settings.moveStationsWithLine}
-              className={`toggle-switch ${
-                settings.moveStationsWithLine ? 'is-on' : ''
-              }`}
-              onClick={() =>
-                updateSettings({
-                  moveStationsWithLine: !settings.moveStationsWithLine,
-                })
-              }
-            />
-          </div>
-
-          <div className="field-row">
-            <span className="field-label">顯示副站名（英文）</span>
-            <button
-              id="toggle-sub-names"
-              type="button"
-              role="switch"
-              aria-checked={settings.showSubNames}
-              className={`toggle-switch ${settings.showSubNames ? 'is-on' : ''}`}
-              onClick={() =>
-                updateSettings({ showSubNames: !settings.showSubNames })
-              }
-            />
-          </div>
-        </section>
-
-        {/* 操作快捷鍵速查 */}
-        <section className="panel-section">
-          <div className="panel-heading">
-            <span>常用快捷鍵</span>
-          </div>
-          <div className="shortcut-grid">
-            <span>開關網格參考線</span>
-            <span className="kbd">G</span>
-            <span>暫時切換 0.5 半格吸附</span>
-            <span className="kbd">按住 Alt</span>
-            <span>平移畫布</span>
-            <span className="kbd">空白鍵 / 右鍵</span>
-            <span>游標中心縮放</span>
-            <span className="kbd">滑鼠滾輪</span>
-            <span>重置視角回原點</span>
-            <span className="kbd">0</span>
-            <span>復原 / 重做</span>
-            <span className="kbd">Ctrl+Z / Y</span>
-          </div>
-        </section>
-
-        <div className="stage-note">
-          階段 1 基礎工作站與網格畫布已就緒。下一步（階段 2）將啟用完整路線編輯器與 8 方位圓角多樣式向量渲染引擎。
-        </div>
+          </>
+        )}
       </div>
     </aside>
   );

@@ -7,6 +7,7 @@ import {
   gridToWorld,
   snapPoint,
 } from '../utils/grid';
+import { LinesLayer } from './LinesLayer';
 
 interface MapCanvasProps {
   canvasContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -35,10 +36,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     zoomAt,
     centerOrigin,
     setCursorGrid,
+    setActiveLineId,
+    setSelection,
+    clearSelection,
   } = useEditorStore();
 
-  const { viewport, activeTool, activeLineId, spacePressed, cursorGrid } = state;
-  const { settings, lines } = state.project;
+  const { viewport, activeTool, activeLineId, spacePressed, cursorGrid, selection } = state;
+  const { settings, lines, paths } = state.project;
   const activeLine = lines[activeLineId];
 
   const [isPanning, setIsPanning] = useState(false);
@@ -98,8 +102,34 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsPanning(true);
       panAnchorRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
+
+    // 選取模式下點到空白畫布時清除目前路徑選取
+    if (
+      e.button === 0 &&
+      activeTool === 'select' &&
+      (e.target === e.currentTarget ||
+        (e.target instanceof Element && e.target.closest('#layer-grid')))
+    ) {
+      clearSelection();
     }
   };
+
+  const handlePathClick = useCallback(
+    (pathId: string, lineId: string, e: React.MouseEvent) => {
+      if (activeTool !== 'select' || spacePressed) return;
+      e.stopPropagation();
+      setActiveLineId(lineId);
+      setSelection({
+        pathIds: [pathId],
+        stationIds: [],
+        groupIds: [],
+        transferFrameIds: [],
+      });
+    },
+    [activeTool, spacePressed, setActiveLineId, setSelection]
+  );
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (isPanning && panAnchorRef.current) {
@@ -321,8 +351,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           {/* 第 2 層：轉乘框底色層（階段 5 實作） */}
           <g id="layer-transfer-bg" />
 
-          {/* 第 3 層：路線渲染層（階段 2 實作） */}
-          <g id="layer-lines" />
+          {/* 第 3 層：路線渲染層（同路線分層合繪＋8 方位圓角＋純線路道岔） */}
+          <LinesLayer
+            lines={lines}
+            paths={paths}
+            settings={settings}
+            selectedPathIds={selection.pathIds}
+            onPathClick={handlePathClick}
+          />
 
           {/* 第 4 層：車站與合併站層（階段 4~5 實作） */}
           <g id="layer-stations" />
