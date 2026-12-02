@@ -3,16 +3,20 @@ import {
   ArrowDown,
   ArrowUp,
   Combine,
+  Compass,
   Copy,
   Eye,
   EyeOff,
   Frame,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Ungroup,
 } from 'lucide-react';
 import {
+  createDefaultLabel,
+  MAP_THEME_PRESETS,
   RAILWAY_STRIPE_PRESETS,
   TRANSIT_COLOR_SWATCHES,
   type ColorSwatch,
@@ -21,10 +25,13 @@ import { useEditorStore } from '../store/useEditorStore';
 import type {
   JunctionTurnMode,
   LabelAnchor,
+  LabelAuxIcon,
+  LabelOrientation,
   LineVisualStyle,
   LineWidthScale,
   RailLine,
   StationGroupInnerStyle,
+  StationLabel,
   StationRole,
   StationVisualStyle,
   TransferFrameType,
@@ -33,8 +40,26 @@ import {
   getStationGroupMembers,
   getTransferFrameTargetsData,
   isCollinearPoints,
+  suggestBestBoxLabelAnchor,
 } from '../utils/groupGeometry';
-import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
+import {
+  getLinesPassingThroughPoint,
+  suggestBestLabelAnchor,
+} from '../utils/stationGeometry';
+
+const LABEL_ORIENTATION_OPTIONS: { value: LabelOrientation; label: string }[] = [
+  { value: 'horizontal', label: '橫排' },
+  { value: 'vertical', label: '直排' },
+  { value: 'diag-45', label: '+45° 斜' },
+  { value: 'diag-neg45', label: '-45° 斜' },
+];
+
+const AUX_ICON_OPTIONS: { value: LabelAuxIcon; label: string; color: string }[] = [
+  { value: 'airport', label: '機場', color: '#0284C7' },
+  { value: 'hsr', label: '高鐵', color: '#EA580C' },
+  { value: 'rail', label: '台鐵', color: '#334155' },
+  { value: 'ferry', label: '渡輪', color: '#0D9488' },
+];
 
 const GROUP_INNER_STYLE_OPTIONS: {
   value: StationGroupInnerStyle;
@@ -171,6 +196,237 @@ function renderLinePreviewSwatch(line: RailLine) {
   );
 }
 
+/** 共用專業站名排版控制區塊（套用於獨立單站、合併站群與共名轉乘框） */
+const LabelEditorControls: React.FC<{
+  label: StationLabel;
+  idPrefix: string;
+  showMainNameInput?: boolean;
+  mainNameTitle?: string;
+  onPatch: (patch: Partial<StationLabel>, recordHistory?: boolean) => void;
+  onAutoAnchor: () => void;
+}> = ({
+  label,
+  idPrefix,
+  showMainNameInput = true,
+  mainNameTitle = '站名文字',
+  onPatch,
+  onAutoAnchor,
+}) => {
+  const hasOffset = label.offsetX !== 0 || label.offsetY !== 0;
+
+  const toggleAuxIcon = (icon: LabelAuxIcon) => {
+    const exists = label.icons.includes(icon);
+    const nextIcons = exists
+      ? label.icons.filter((i) => i !== icon)
+      : [...label.icons, icon];
+    onPatch({ icons: nextIcons }, true);
+  };
+
+  return (
+    <div className="label-subpanel">
+      <div className="subcard-title">站名排版、雙語與徽章</div>
+
+      {showMainNameInput && (
+        <label className="stacked-field">
+          <span>{mainNameTitle}</span>
+          <input
+            id={`input-${idPrefix}-name`}
+            type="text"
+            className="text-input"
+            value={label.name}
+            onChange={(e) => onPatch({ name: e.target.value }, false)}
+          />
+        </label>
+      )}
+
+      {/* 副站名（英文／日文假名） */}
+      <label className="stacked-field">
+        <span>副站名（英文／日文假名）</span>
+        <input
+          id={`input-${idPrefix}-subname`}
+          type="text"
+          className="text-input"
+          placeholder="例如 Taipei Main Station"
+          value={label.subName}
+          onChange={(e) => onPatch({ subName: e.target.value }, false)}
+        />
+      </label>
+
+      {/* 四種排佈方向（橫排／逐字直排／±45° 斜排） */}
+      <div className="stacked-field">
+        <span>文字排佈方向</span>
+        <div className="chip-row">
+          {LABEL_ORIENTATION_OPTIONS.map((opt) => (
+            <button
+              key={`${idPrefix}-ori-${opt.value}`}
+              type="button"
+              className={`mini-chip ${
+                label.orientation === opt.value ? 'is-active' : ''
+              }`}
+              onClick={() => onPatch({ orientation: opt.value }, true)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 8 方位九宮格 ＋ 自動避讓方向 ＋ 重置拖曳偏移 */}
+      <div className="station-role-anchor-row">
+        <div className="stacked-field">
+          <span>站名方位</span>
+          <div className="anchor-pad" role="group" aria-label="站名 8 方位">
+            {ANCHOR_GRID.map((dir, i) =>
+              dir ? (
+                <button
+                  key={`${idPrefix}-dir-${dir}`}
+                  type="button"
+                  className={`anchor-cell ${label.anchor === dir ? 'is-active' : ''}`}
+                  title={`站名置於 ${dir}`}
+                  onClick={() => onPatch({ anchor: dir }, true)}
+                >
+                  {ANCHOR_ARROWS[dir]}
+                </button>
+              ) : (
+                <span key={`${idPrefix}-c-${i}`} className="anchor-center" />
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="label-actions-col">
+          <button
+            type="button"
+            className="mini-action-btn"
+            style={{ width: '100%', justifyContent: 'center' }}
+            title="自動偵測周圍軌道並挑選最空曠方位"
+            onClick={onAutoAnchor}
+          >
+            <Compass size={12} />
+            <span>自動避讓方向</span>
+          </button>
+          <button
+            type="button"
+            className="mini-action-btn"
+            style={{ width: '100%', justifyContent: 'center' }}
+            disabled={!hasOffset}
+            title="將手動拖曳偏移歸零 (0, 0)"
+            onClick={() => onPatch({ offsetX: 0, offsetY: 0 }, true)}
+          >
+            <RotateCcw size={12} />
+            <span>
+              {hasOffset
+                ? `重置偏移 (${label.offsetX},${label.offsetY})`
+                : '重置偏移 (0,0)'}
+            </span>
+          </button>
+          <div className="micro-tip">畫布可直接拖曳站名微調位置</div>
+        </div>
+      </div>
+
+      {/* 四款純向量附屬轉乘圖示 */}
+      <div className="stacked-field">
+        <span>附屬轉乘圖示（純向量）</span>
+        <div className="chip-row">
+          {AUX_ICON_OPTIONS.map((opt) => {
+            const active = label.icons.includes(opt.value);
+            return (
+              <button
+                key={`${idPrefix}-icon-${opt.value}`}
+                type="button"
+                className={`mini-chip aux-chip ${active ? 'is-active' : ''}`}
+                style={
+                  active
+                    ? { backgroundColor: opt.color, borderColor: opt.color }
+                    : undefined
+                }
+                onClick={() => toggleAuxIcon(opt.value)}
+              >
+                <span
+                  className="aux-chip-dot"
+                  style={{ backgroundColor: active ? '#FFFFFF' : opt.color }}
+                />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 快速切換：編號徽章／粗體／顯示／白色描邊 Halo */}
+      <div className="compact-toggle-grid">
+        <button
+          type="button"
+          className={`mini-chip ${label.showLineBadges ? 'is-active' : ''}`}
+          onClick={() =>
+            onPatch({ showLineBadges: !label.showLineBadges }, true)
+          }
+        >
+          路線編號徽章：{label.showLineBadges ? '開' : '關'}
+        </button>
+        <button
+          type="button"
+          className={`mini-chip ${label.bold ? 'is-active' : ''}`}
+          onClick={() => onPatch({ bold: !label.bold }, true)}
+        >
+          粗體：{label.bold ? '開' : '關'}
+        </button>
+        <button
+          type="button"
+          className={`mini-chip ${label.haloEnabled ? 'is-active' : ''}`}
+          onClick={() => onPatch({ haloEnabled: !label.haloEnabled }, true)}
+        >
+          外描邊 Halo：{label.haloEnabled ? '開' : '關'}
+        </button>
+        <button
+          type="button"
+          className={`mini-chip ${label.visible ? 'is-active' : ''}`}
+          onClick={() => onPatch({ visible: !label.visible }, true)}
+        >
+          顯示站名：{label.visible ? '開' : '關'}
+        </button>
+      </div>
+
+      {/* 字級與 Halo 寬度滑桿 */}
+      <div className="field-row">
+        <span className="field-label">站名字級</span>
+        <div className="range-group">
+          <input
+            type="range"
+            min={10}
+            max={22}
+            step={0.5}
+            value={label.fontSize}
+            onChange={(e) =>
+              onPatch({ fontSize: parseFloat(e.target.value) }, false)
+            }
+          />
+          <span className="mono-val">{label.fontSize.toFixed(1)}</span>
+        </div>
+      </div>
+
+      {label.haloEnabled && (
+        <div className="field-row">
+          <span className="field-label">外描邊寬度</span>
+          <div className="range-group">
+            <input
+              type="range"
+              min={1.5}
+              max={6}
+              step={0.5}
+              value={label.haloWidth}
+              onChange={(e) =>
+                onPatch({ haloWidth: parseFloat(e.target.value) }, false)
+              }
+            />
+            <span className="mono-val">{label.haloWidth.toFixed(1)}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const InspectorPanel: React.FC = () => {
   const {
     state,
@@ -198,6 +454,7 @@ export const InspectorPanel: React.FC = () => {
     updateTransferFrame,
     updateTransferFrameLabel,
     deleteTransferFrame,
+    applyThemePreset,
     clearSelection,
     loadShowcase,
     clearCanvasPaths,
@@ -629,65 +886,39 @@ export const InspectorPanel: React.FC = () => {
                   />
                 </div>
 
-                {/* 共名模式站名與 8 方位編輯 */}
+                {/* 共名模式站名完整排版控制 */}
                 {selectedTransferFrame.sharedLabel && (
-                  <div className="station-role-anchor-row">
-                    <label className="stacked-field" style={{ flex: 1 }}>
-                      <span>統一轉乘站名</span>
-                      <input
-                        id="input-transfer-label-name"
-                        type="text"
-                        className="text-input"
-                        value={selectedTransferFrame.label?.name ?? ''}
-                        onChange={(e) =>
-                          updateTransferFrameLabel(
-                            selectedTransferFrame.id,
-                            { name: e.target.value },
-                            false
-                          )
-                        }
-                      />
-                    </label>
-
-                    <div className="stacked-field">
-                      <span>站名方位</span>
-                      <div
-                        className="anchor-pad"
-                        role="group"
-                        aria-label="轉乘框站名 8 方位"
-                      >
-                        {ANCHOR_GRID.map((dir, i) =>
-                          dir ? (
-                            <button
-                              key={`tf-dir-${dir}`}
-                              type="button"
-                              className={`anchor-cell ${
-                                (selectedTransferFrame.label?.anchor ?? 'N') ===
-                                dir
-                                  ? 'is-active'
-                                  : ''
-                              }`}
-                              title={`站名置於 ${dir}`}
-                              onClick={() =>
-                                updateTransferFrameLabel(
-                                  selectedTransferFrame.id,
-                                  { anchor: dir },
-                                  true
-                                )
-                              }
-                            >
-                              {ANCHOR_ARROWS[dir]}
-                            </button>
-                          ) : (
-                            <span
-                              key={`tf-center-${i}`}
-                              className="anchor-center"
-                            />
-                          )
-                        )}
-                      </div>
-                    </div>
-                  </div>
+                  <LabelEditorControls
+                    label={
+                      selectedTransferFrame.label ??
+                      createDefaultLabel(
+                        selectedFrameTargets[0]?.labelName || '轉乘站'
+                      )
+                    }
+                    idPrefix="transfer"
+                    mainNameTitle="統一轉乘站名"
+                    onPatch={(patch, recordHistory) =>
+                      updateTransferFrameLabel(
+                        selectedTransferFrame.id,
+                        patch,
+                        recordHistory
+                      )
+                    }
+                    onAutoAnchor={() => {
+                      const allMembers = selectedFrameTargets.flatMap(
+                        (t) => t.memberStations
+                      );
+                      const bestAnchor = suggestBestBoxLabelAnchor(
+                        allMembers,
+                        paths
+                      );
+                      updateTransferFrameLabel(
+                        selectedTransferFrame.id,
+                        { anchor: bestAnchor, offsetX: 0, offsetY: 0 },
+                        true
+                      );
+                    }}
+                  />
                 )}
 
                 <div className="micro-tip">
@@ -765,24 +996,6 @@ export const InspectorPanel: React.FC = () => {
                   )}
                 </div>
 
-                {/* 共用站名 */}
-                <label className="stacked-field">
-                  <span>共用車站名稱</span>
-                  <input
-                    id="input-group-name"
-                    type="text"
-                    className="text-input"
-                    value={selectedGroup.label.name}
-                    onChange={(e) =>
-                      updateStationGroupLabel(
-                        selectedGroup.id,
-                        { name: e.target.value },
-                        false
-                      )
-                    }
-                  />
-                </label>
-
                 {/* 內部呈現三樣式 */}
                 <div className="stacked-field">
                   <span>膠囊內部樣式</span>
@@ -808,74 +1021,64 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 外框色／底色 ＋ 共用站名 8 方位 */}
-                <div className="station-role-anchor-row">
-                  <div className="dual-color-row" style={{ flex: 1 }}>
-                    <label className="field-row">
-                      <span className="field-label">外框色</span>
-                      <span className="color-input-btn">
-                        <input
-                          type="color"
-                          value={selectedGroup.borderColor}
-                          onChange={(e) =>
-                            updateStationGroup(
-                              selectedGroup.id,
-                              { borderColor: e.target.value },
-                              false
-                            )
-                          }
-                        />
-                        <span>{selectedGroup.borderColor.toUpperCase()}</span>
-                      </span>
-                    </label>
-                    <label className="field-row">
-                      <span className="field-label">底色</span>
-                      <span className="color-input-btn">
-                        <input
-                          type="color"
-                          value={selectedGroup.fillColor}
-                          onChange={(e) =>
-                            updateStationGroup(
-                              selectedGroup.id,
-                              { fillColor: e.target.value },
-                              false
-                            )
-                          }
-                        />
-                        <span>{selectedGroup.fillColor.toUpperCase()}</span>
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="stacked-field">
-                    <span>站名方位</span>
-                    <div className="anchor-pad" role="group" aria-label="合併站名 8 方位">
-                      {ANCHOR_GRID.map((dir, i) =>
-                        dir ? (
-                          <button
-                            key={`grp-${dir}`}
-                            type="button"
-                            className={`anchor-cell ${
-                              selectedGroup.label.anchor === dir ? 'is-active' : ''
-                            }`}
-                            title={`站名置於 ${dir}`}
-                            onClick={() =>
-                              updateStationGroupLabel(
-                                selectedGroup.id,
-                                { anchor: dir },
-                                true
-                              )
-                            }
-                          >
-                            {ANCHOR_ARROWS[dir]}
-                          </button>
-                        ) : (
-                          <span key={`grp-center-${i}`} className="anchor-center" />
-                        )
-                      )}
-                    </div>
-                  </div>
+                {/* 外框色／底色 */}
+                <div className="dual-color-row">
+                  <label className="field-row">
+                    <span className="field-label">膠囊外框色</span>
+                    <span className="color-input-btn">
+                      <input
+                        type="color"
+                        value={selectedGroup.borderColor}
+                        onChange={(e) =>
+                          updateStationGroup(
+                            selectedGroup.id,
+                            { borderColor: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>{selectedGroup.borderColor.toUpperCase()}</span>
+                    </span>
+                  </label>
+                  <label className="field-row">
+                    <span className="field-label">膠囊底色</span>
+                    <span className="color-input-btn">
+                      <input
+                        type="color"
+                        value={selectedGroup.fillColor}
+                        onChange={(e) =>
+                          updateStationGroup(
+                            selectedGroup.id,
+                            { fillColor: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>{selectedGroup.fillColor.toUpperCase()}</span>
+                    </span>
+                  </label>
                 </div>
+
+                {/* 共用站名完整排版控制 */}
+                <LabelEditorControls
+                  label={selectedGroup.label}
+                  idPrefix="group"
+                  mainNameTitle="共用車站名稱"
+                  onPatch={(patch, recordHistory) =>
+                    updateStationGroupLabel(selectedGroup.id, patch, recordHistory)
+                  }
+                  onAutoAnchor={() => {
+                    const bestAnchor = suggestBestBoxLabelAnchor(
+                      selectedGroupMembers,
+                      paths
+                    );
+                    updateStationGroupLabel(
+                      selectedGroup.id,
+                      { anchor: bestAnchor, offsetX: 0, offsetY: 0 },
+                      true
+                    );
+                  }}
+                />
 
                 <button
                   id="btn-unmerge-group"
@@ -987,64 +1190,54 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 車站角色與站名 8 方位九宮格 */}
-                <div className="station-role-anchor-row">
-                  <div className="stacked-field" style={{ flex: 1 }}>
-                    <span>站點層級</span>
-                    <div className="chip-row">
-                      {STATION_ROLE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          className={`mini-chip ${
-                            selectedStation.role === opt.value ? 'is-active' : ''
-                          }`}
-                          onClick={() =>
-                            updateStation(
-                              selectedStation.id,
-                              { role: opt.value },
-                              true
-                            )
-                          }
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="stacked-field">
-                    <span>站名方位</span>
-                    <div className="anchor-pad" role="group" aria-label="站名 8 方位">
-                      {ANCHOR_GRID.map((dir, i) =>
-                        dir ? (
-                          <button
-                            key={dir}
-                            type="button"
-                            className={`anchor-cell ${
-                              selectedStation.label.anchor === dir ? 'is-active' : ''
-                            }`}
-                            title={`站名置於 ${dir}`}
-                            onClick={() =>
-                              updateStationLabel(
-                                selectedStation.id,
-                                { anchor: dir },
-                                true
-                              )
-                            }
-                          >
-                            {ANCHOR_ARROWS[dir]}
-                          </button>
-                        ) : (
-                          <span key={`center-${i}`} className="anchor-center" />
-                        )
-                      )}
-                    </div>
+                {/* 車站層級角色 */}
+                <div className="stacked-field">
+                  <span>站點層級</span>
+                  <div className="chip-row">
+                    {STATION_ROLE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedStation.role === opt.value ? 'is-active' : ''
+                        }`}
+                        onClick={() =>
+                          updateStation(
+                            selectedStation.id,
+                            { role: opt.value },
+                            true
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
+                {/* 單站完整站名排版控制 */}
+                <LabelEditorControls
+                  label={selectedStation.label}
+                  idPrefix="station"
+                  showMainNameInput={false}
+                  onPatch={(patch, recordHistory) =>
+                    updateStationLabel(selectedStation.id, patch, recordHistory)
+                  }
+                  onAutoAnchor={() => {
+                    const bestAnchor = suggestBestLabelAnchor(
+                      selectedStation,
+                      paths
+                    );
+                    updateStationLabel(
+                      selectedStation.id,
+                      { anchor: bestAnchor, offsetX: 0, offsetY: 0 },
+                      true
+                    );
+                  }}
+                />
+
                 <div className="micro-tip">
-                  拖曳車站會自動沿線滑動；按住 Shift 拖曳可自由脫離路線。
+                  拖曳車站會自動沿線滑動（按住 Shift 脫離路線）；按住站名文字可直接微調站名位置。
                 </div>
               </section>
             )}
@@ -1706,6 +1899,44 @@ export const InspectorPanel: React.FC = () => {
           </>
         ) : (
           <>
+            {/* 一鍵地圖風格預設集（保留路線結構與顏色，統一畫布、圓角、車站與排版風格） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>一鍵地圖風格預設集</span>
+              </div>
+              <div className="theme-preset-grid">
+                {MAP_THEME_PRESETS.map((preset) => {
+                  const isActive = settings.themePreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      id={`btn-theme-${preset.id}`}
+                      type="button"
+                      className={`theme-preset-card ${isActive ? 'is-active' : ''}`}
+                      onClick={() => applyThemePreset(preset.id)}
+                    >
+                      <div className="theme-preset-top">
+                        <span
+                          className="theme-swatch-badge"
+                          style={{ backgroundColor: preset.backgroundColor }}
+                        >
+                          <span
+                            className="theme-swatch-dot"
+                            style={{ backgroundColor: preset.previewAccent }}
+                          />
+                        </span>
+                        <span className="theme-preset-name">{preset.name}</span>
+                      </div>
+                      <span className="theme-preset-sub">{preset.subtitle}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="micro-tip">
+                切換風格僅統一畫布底色、圓角、車站與站名排版，完整保留你的路線走向與顏色（支援 Ctrl+Z 復原）。
+              </div>
+            </section>
+
             {/* 畫布與網格設定分頁 */}
             <section className="panel-section">
               <div className="panel-heading">
@@ -1781,7 +2012,7 @@ export const InspectorPanel: React.FC = () => {
               </div>
 
               <div className="field-row">
-                <span className="field-label">顯示副站名（英文）</span>
+                <span className="field-label">顯示副站名（英文／外語）</span>
                 <button
                   id="toggle-sub-names"
                   type="button"
@@ -1813,6 +2044,8 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">M / T</span>
                 <span>拖曳車站脫離路線／多選</span>
                 <span className="kbd">按住 Shift</span>
+                <span>微調站名偏移位置</span>
+                <span className="kbd">選取模式拖曳站名</span>
                 <span>平移畫布</span>
                 <span className="kbd">空白鍵 / 右鍵</span>
                 <span>刪除選中元素</span>
@@ -1823,7 +2056,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              階段 5 已完成：支援合併車站工具（M，直線膠囊＋非直線純向量雙層聯集、純白／色點／編號三模式、整組拖曳與取消合併）與轉乘框工具（T，5 種外框／底色／啞鈴通道管樣式、共名／異名切換）；下一步（階段 6）將實作獨立站名顯示系統與 4 套風格預設集！
+              階段 6 已完成：獨立站名顯示系統（橫排／逐字直排／±45° 斜排、主副雙語、WCAG 自動對比路線編號徽章、4 款純向量附屬圖示、文字 Halo 與畫布拖曳微調）與 4 套一鍵風格預設集；下一步（階段 7）將實作專案自動暫存、JSON 存讀檔與無損 SVG／高解析 PNG 匯出！
             </div>
           </>
         )}

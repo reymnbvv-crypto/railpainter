@@ -7,6 +7,7 @@ import {
   createShowcaseStations,
   createShowcaseTransferFrames,
   createStarterLines,
+  MAP_THEME_PRESETS,
   TRANSIT_COLOR_SWATCHES,
 } from '../data/presets';
 import type {
@@ -14,6 +15,7 @@ import type {
   GridPoint,
   GridSnapStep,
   MapSettings,
+  MapThemePreset,
   ProjectData,
   RailLine,
   RailPath,
@@ -100,6 +102,7 @@ type EditorAction =
       frameType?: TransferFrameType;
       sharedLabel?: boolean;
     }
+  | { type: 'APPLY_THEME_PRESET'; preset: MapThemePreset }
   | { type: 'SET_PROJECT_SILENT'; updater: (prev: ProjectData) => ProjectData }
   | { type: 'PUSH_HISTORY_SNAPSHOT'; snapshot: ProjectData }
   | { type: 'UPDATE_SETTINGS'; patch: Partial<MapSettings>; recordHistory?: boolean }
@@ -219,6 +222,84 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
           ...EMPTY_SELECTION,
           transferFrameIds: [frameId],
         },
+      };
+    }
+
+    case 'APPLY_THEME_PRESET': {
+      const spec = MAP_THEME_PRESETS.find((p) => p.id === action.preset);
+      if (!spec) return state;
+
+      const nextStations: Record<string, Station> = {};
+      for (const [sid, st] of Object.entries(state.project.stations)) {
+        nextStations[sid] = {
+          ...st,
+          style: st.style === 'minor' ? 'minor' : spec.defaultStationStyle,
+          label: {
+            ...st.label,
+            showLineBadges: spec.showLineBadges,
+            bold: spec.stationBold,
+            fontSize: spec.stationFontSize,
+            haloEnabled: true,
+            haloWidth: spec.haloWidth,
+          },
+        };
+      }
+
+      const nextGroups: Record<string, StationGroup> = {};
+      for (const [gid, grp] of Object.entries(state.project.stationGroups)) {
+        nextGroups[gid] = {
+          ...grp,
+          innerStyle: spec.groupInnerStyle,
+          borderColor: spec.groupBorderColor,
+          fillColor: '#FFFFFF',
+          label: {
+            ...grp.label,
+            showLineBadges: spec.showLineBadges,
+            bold: spec.groupBold,
+            fontSize: spec.groupFontSize,
+            haloEnabled: true,
+            haloWidth: spec.haloWidth,
+          },
+        };
+      }
+
+      const nextFrames: Record<string, TransferFrame> = {};
+      for (const [fid, frame] of Object.entries(state.project.transferFrames)) {
+        nextFrames[fid] = {
+          ...frame,
+          label: frame.label
+            ? {
+                ...frame.label,
+                showLineBadges: spec.showLineBadges,
+                bold: spec.groupBold,
+                fontSize: spec.groupFontSize,
+                haloEnabled: true,
+                haloWidth: spec.haloWidth,
+              }
+            : undefined,
+        };
+      }
+
+      const nextProject: ProjectData = {
+        ...state.project,
+        settings: {
+          ...state.project.settings,
+          backgroundColor: spec.backgroundColor,
+          cornerRadius: spec.cornerRadius,
+          showSubNames: spec.showSubNames,
+          themePreset: spec.id,
+        },
+        stations: nextStations,
+        stationGroups: nextGroups,
+        transferFrames: nextFrames,
+      };
+
+      return {
+        ...state,
+        project: nextProject,
+        defaultStationStyle: spec.defaultStationStyle,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
       };
     }
 
@@ -500,6 +581,8 @@ export interface EditorContextValue {
     recordHistory?: boolean
   ) => void;
   deleteTransferFrame: (frameId: string) => void;
+  /** 一鍵套用地圖風格預設集 */
+  applyThemePreset: (preset: MapThemePreset) => void;
   loadShowcase: () => void;
   clearCanvasPaths: () => void;
   undo: () => void;
@@ -851,6 +934,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const anchor = suggestBestLabelAnchor(point, prev.paths);
           const badgeCode = generateNextBadgeCode(passingLines, prev.stations);
           const count = Object.keys(prev.stations).length + 1;
+          const themeSpec = MAP_THEME_PRESETS.find(
+            (p) => p.id === prev.settings.themePreset
+          );
           const nextStation: Station = {
             id: newId,
             x: point.x,
@@ -862,6 +948,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             label: {
               ...createDefaultLabel(`車站 ${count}`),
               anchor,
+              showLineBadges: themeSpec?.showLineBadges ?? true,
+              bold: themeSpec?.stationBold ?? true,
+              fontSize: themeSpec?.stationFontSize ?? 13,
+              haloWidth: themeSpec?.haloWidth ?? 3.5,
             },
           };
           return {
@@ -1105,6 +1195,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const applyThemePreset = useCallback((preset: MapThemePreset) => {
+    dispatch({ type: 'APPLY_THEME_PRESET', preset });
+  }, []);
+
   const loadShowcase = useCallback(() => {
     dispatch({
       type: 'COMMIT_PROJECT',
@@ -1230,6 +1324,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrame,
       updateTransferFrameLabel,
       deleteTransferFrame,
+      applyThemePreset,
       loadShowcase,
       clearCanvasPaths,
       undo,
@@ -1285,6 +1380,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrame,
       updateTransferFrameLabel,
       deleteTransferFrame,
+      applyThemePreset,
       loadShowcase,
       clearCanvasPaths,
       undo,
