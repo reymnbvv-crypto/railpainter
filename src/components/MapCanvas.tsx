@@ -35,6 +35,7 @@ import {
 } from '../utils/stationGeometry';
 import { LinesLayer } from './LinesLayer';
 import { StationsLayer, StationSymbol } from './StationsLayer';
+import { TransferFramesLayer } from './TransferFramesLayer';
 
 interface MapCanvasProps {
   canvasContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -107,6 +108,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     deleteStation,
     deleteStationSpan,
     mergeStations,
+    createTransferFrame,
+    deleteTransferFrame,
   } = useEditorStore();
 
   const {
@@ -135,15 +138,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     startPoint: GridPoint;
   } | null>(null);
 
-  // 局部修改拖曳狀態（頂點／整段平移／車站滑動）
+  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移）
   const dragSessionRef = useRef<DragSession | null>(null);
 
-  // 橡皮擦懸停預覽（線段或車站）
+  // 橡皮擦懸停預覽（線段、車站或轉乘框）
   const [eraserHover, setEraserHover] = useState<{
     pathId: string;
     segIndex: number;
   } | null>(null);
   const [hoveredEraseStationId, setHoveredEraseStationId] = useState<string | null>(
+    null
+  );
+  const [hoveredEraseFrameId, setHoveredEraseFrameId] = useState<string | null>(
     null
   );
 
@@ -173,6 +179,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     drawPointerDownRef.current = null;
     setEraserHover(null);
     setHoveredEraseStationId(null);
+    setHoveredEraseFrameId(null);
     setStationSnapPreview(null);
     setSpanHover(null);
     setMarqueeBox(null);
@@ -268,6 +275,37 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => window.removeEventListener('keydown', handleMergeKey);
   }, [activeTool, selection.stationIds, mergeStations, clearSelection]);
 
+  // 轉乘框工具 (T) 專屬快捷鍵：Enter 建立轉乘框、Esc 清除候選
+  useEffect(() => {
+    if (activeTool !== 'transfer-frame') return;
+
+    const handleTransferKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      const targetIds = [...selection.groupIds, ...selection.stationIds];
+      if (e.key === 'Enter' && targetIds.length >= 2) {
+        e.preventDefault();
+        createTransferFrame(targetIds);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        clearSelection();
+      }
+    };
+
+    window.addEventListener('keydown', handleTransferKey);
+    return () => window.removeEventListener('keydown', handleTransferKey);
+  }, [
+    activeTool,
+    selection.groupIds,
+    selection.stationIds,
+    createTransferFrame,
+    clearSelection,
+  ]);
+
   const getGridCoordsFromClient = useCallback(
     (clientX: number, clientY: number) => {
       const el = canvasContainerRef.current;
@@ -321,6 +359,36 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         return;
       }
 
+      // 轉乘框工具 (T)：點擊獨立車站切換為轉乘對象
+      if (activeTool === 'transfer-frame') {
+        e.stopPropagation();
+        const st = stations[stationId];
+        if (st?.groupId && stationGroups[st.groupId]) {
+          const nextGroupSet = new Set(selection.groupIds);
+          if (nextGroupSet.has(st.groupId)) nextGroupSet.delete(st.groupId);
+          else nextGroupSet.add(st.groupId);
+          setSelection({
+            pathIds: [],
+            selectedSegmentIndex: null,
+            stationIds: selection.stationIds,
+            groupIds: Array.from(nextGroupSet),
+            transferFrameIds: [],
+          });
+          return;
+        }
+        const nextStationSet = new Set(selection.stationIds);
+        if (nextStationSet.has(stationId)) nextStationSet.delete(stationId);
+        else nextStationSet.add(stationId);
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: Array.from(nextStationSet),
+          groupIds: selection.groupIds,
+          transferFrameIds: [],
+        });
+        return;
+      }
+
       // 選取模式：支援 Shift 多選車站，或單擊並沿線磁吸滑動（按住 Shift 拖曳脫離路線）
       if (activeTool === 'select') {
         e.stopPropagation();
@@ -360,6 +428,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       spacePressed,
       activeTool,
       deleteStation,
+      stations,
+      stationGroups,
       selection.stationIds,
       selection.groupIds,
       setSelection,
@@ -392,6 +462,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             state.project
           ),
           groupIds: [],
+          transferFrameIds: [],
+        });
+        return;
+      }
+
+      // 轉乘框工具 (T)：點擊合併站群以整個站群作為轉乘目標
+      if (activeTool === 'transfer-frame') {
+        e.stopPropagation();
+        const nextGroupSet = new Set(selection.groupIds);
+        if (nextGroupSet.has(groupId)) nextGroupSet.delete(groupId);
+        else nextGroupSet.add(groupId);
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: selection.stationIds,
+          groupIds: Array.from(nextGroupSet),
           transferFrameIds: [],
         });
         return;
@@ -446,6 +532,34 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       state.project,
       getGridCoordsFromClient,
     ]
+  );
+
+  // 轉乘框點選／橡皮擦移除處理
+  const handleTransferFramePointerDown = useCallback(
+    (frameId: string, e: React.PointerEvent<SVGGElement>) => {
+      if (spacePressed || e.button !== 0) return;
+
+      // 橡皮擦模式：直接移除轉乘框（完整保留內部車站與合併站群）
+      if (activeTool === 'eraser') {
+        e.stopPropagation();
+        deleteTransferFrame(frameId);
+        setHoveredEraseFrameId(null);
+        return;
+      }
+
+      // 選取模式：選取轉乘框以於右側面板調整樣式、外距與共名模式
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [],
+          transferFrameIds: [frameId],
+        });
+      }
+    },
+    [spacePressed, activeTool, deleteTransferFrame, setSelection]
   );
 
   // 路徑點選／拖曳處理
@@ -806,7 +920,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     // 橡皮擦懸停高亮
     if (activeTool === 'eraser') {
-      if (hoveredEraseStationId) {
+      if (hoveredEraseStationId || hoveredEraseFrameId) {
         setEraserHover(null);
       } else {
         const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
@@ -852,6 +966,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           selectedSegmentIndex: null,
           stationIds: mergedCandidates,
           groupIds: [],
+          transferFrameIds: [],
+        });
+        return;
+      }
+
+      if (activeTool === 'transfer-frame') {
+        const nextStationSet = new Set(selection.stationIds);
+        const nextGroupSet = new Set(selection.groupIds);
+        for (const sid of enclosedIds) {
+          const st = stations[sid];
+          if (!st) continue;
+          if (st.groupId && stationGroups[st.groupId]) {
+            nextGroupSet.add(st.groupId);
+          } else {
+            nextStationSet.add(st.id);
+          }
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: Array.from(nextStationSet),
+          groupIds: Array.from(nextGroupSet),
           transferFrameIds: [],
         });
         return;
@@ -911,6 +1047,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setCursorGrid(null);
       setEraserHover(null);
       setHoveredEraseStationId(null);
+      setHoveredEraseFrameId(null);
       setStationSnapPreview(null);
       setSpanHover(null);
     }
@@ -1214,8 +1351,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             </g>
           )}
 
-          {/* 第 2 層：轉乘框底色層（階段 5 實作） */}
-          <g id="layer-transfer-bg" />
+          {/* 第 2 層：轉乘框底色層（tinted-zone 底色區，於路線之下） */}
+          <TransferFramesLayer
+            layer="bg"
+            transferFrames={transferFrames}
+            stations={stations}
+            stationGroups={stationGroups}
+            settings={settings}
+            selectedFrameIds={selection.transferFrameIds}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseFrameId={
+              activeTool === 'eraser' ? hoveredEraseFrameId : null
+            }
+            onFramePointerDown={handleTransferFramePointerDown}
+            onFrameHover={
+              activeTool === 'eraser' ? setHoveredEraseFrameId : undefined
+            }
+          />
 
           {/* 第 3 層：路線渲染層 */}
           <LinesLayer
@@ -1224,6 +1376,24 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             settings={settings}
             selectedPathIds={selection.pathIds}
             onPathPointerDown={handlePathPointerDown}
+          />
+
+          {/* 轉乘連接通道層（啞鈴通道管與虛線連接，位於路線之上、車站之下） */}
+          <TransferFramesLayer
+            layer="connectors"
+            transferFrames={transferFrames}
+            stations={stations}
+            stationGroups={stationGroups}
+            settings={settings}
+            selectedFrameIds={selection.transferFrameIds}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseFrameId={
+              activeTool === 'eraser' ? hoveredEraseFrameId : null
+            }
+            onFramePointerDown={handleTransferFramePointerDown}
+            onFrameHover={
+              activeTool === 'eraser' ? setHoveredEraseFrameId : undefined
+            }
           />
 
           {/* 第 4 層：車站與合併站層 */}
@@ -1254,8 +1424,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             }
           />
 
-          {/* 第 5 層：轉乘框外框層（階段 5 實作） */}
-          <g id="layer-transfer-fg" />
+          {/* 第 5 層：轉乘框外框、選取高亮與共名站名預覽層 */}
+          <TransferFramesLayer
+            layer="fg"
+            transferFrames={transferFrames}
+            stations={stations}
+            stationGroups={stationGroups}
+            settings={settings}
+            selectedFrameIds={selection.transferFrameIds}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseFrameId={
+              activeTool === 'eraser' ? hoveredEraseFrameId : null
+            }
+            onFramePointerDown={handleTransferFramePointerDown}
+            onFrameHover={
+              activeTool === 'eraser' ? setHoveredEraseFrameId : undefined
+            }
+          />
 
           {/* 第 6 層：站名與徽章層（階段 6 升級獨立排版） */}
           <g id="layer-labels" />
@@ -1598,6 +1783,40 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </button>
             )}
           </>
+        ) : activeTool === 'transfer-frame' ? (
+          (() => {
+            const targetIds = [...selection.groupIds, ...selection.stationIds];
+            return (
+              <>
+                <span>·</span>
+                <span>
+                  {targetIds.length > 0
+                    ? `已選 ${targetIds.length} 個轉乘對象`
+                    : '點選或拖曳框選 2 個以上車站／合併站建立轉乘框'}
+                </span>
+                {targetIds.length >= 2 && (
+                  <button
+                    id="btn-hud-confirm-transfer"
+                    type="button"
+                    className="pill-action-btn is-violet"
+                    onClick={() => createTransferFrame(targetIds)}
+                  >
+                    建立轉乘框 (Enter)
+                  </button>
+                )}
+                {targetIds.length > 0 && (
+                  <button
+                    id="btn-hud-clear-transfer"
+                    type="button"
+                    className="pill-action-btn"
+                    onClick={clearSelection}
+                  >
+                    清除 (Esc)
+                  </button>
+                )}
+              </>
+            );
+          })()
         ) : activeTool === 'delete-span' ? (
           <>
             <span>·</span>

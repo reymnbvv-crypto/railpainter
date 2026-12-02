@@ -6,6 +6,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Frame,
   Plus,
   Sparkles,
   Trash2,
@@ -26,9 +27,11 @@ import type {
   StationGroupInnerStyle,
   StationRole,
   StationVisualStyle,
+  TransferFrameType,
 } from '../types/map';
 import {
   getStationGroupMembers,
+  getTransferFrameTargetsData,
   isCollinearPoints,
 } from '../utils/groupGeometry';
 import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
@@ -40,6 +43,18 @@ const GROUP_INNER_STYLE_OPTIONS: {
   { value: 'clean-white', label: '純白大膠囊' },
   { value: 'show-dots', label: '路線色點' },
   { value: 'show-badges', label: '編號徽章' },
+];
+
+const TRANSFER_FRAME_TYPE_OPTIONS: {
+  value: TransferFrameType;
+  label: string;
+  desc: string;
+}[] = [
+  { value: 'box-solid', label: '實線外框', desc: '站內轉乘區' },
+  { value: 'box-dashed', label: '虛線外框', desc: '站外轉乘' },
+  { value: 'tinted-zone', label: '底色區塊', desc: '淺色區域' },
+  { value: 'connector-tube', label: '啞鈴通道管', desc: '白底黑框管' },
+  { value: 'connector-dashed', label: '虛線連接', desc: '通道虛線' },
 ];
 
 const STATION_STYLE_OPTIONS: { value: StationVisualStyle; label: string }[] = [
@@ -178,6 +193,11 @@ export const InspectorPanel: React.FC = () => {
     updateStationGroup,
     updateStationGroupLabel,
     deleteStationGroup,
+    setDefaultTransferFrameType,
+    createTransferFrame,
+    updateTransferFrame,
+    updateTransferFrameLabel,
+    deleteTransferFrame,
     clearSelection,
     loadShowcase,
     clearCanvasPaths,
@@ -186,7 +206,8 @@ export const InspectorPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'lines' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
 
-  const { settings, lines, paths, stations, stationGroups } = state.project;
+  const { settings, lines, paths, stations, stationGroups, transferFrames } =
+    state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
@@ -205,7 +226,9 @@ export const InspectorPanel: React.FC = () => {
     : [];
 
   const selectedGroup =
-    state.selection.groupIds.length === 1 && state.selection.stationIds.length === 0
+    state.activeTool !== 'transfer-frame' &&
+    state.selection.groupIds.length === 1 &&
+    state.selection.stationIds.length === 0
       ? stationGroups[state.selection.groupIds[0]] ?? null
       : null;
   const selectedGroupMembers = selectedGroup
@@ -226,12 +249,28 @@ export const InspectorPanel: React.FC = () => {
     return Array.from(seen.values()).sort((a, b) => b.zIndex - a.zIndex);
   })();
 
-  // 選取模式 (V) 下多選車站／站群時，計算可供合併的車站清單
+  const selectedTransferFrame =
+    state.selection.transferFrameIds.length === 1
+      ? transferFrames[state.selection.transferFrameIds[0]] ?? null
+      : null;
+  const selectedFrameTargets = selectedTransferFrame
+    ? getTransferFrameTargetsData(selectedTransferFrame, stations, stationGroups)
+    : [];
+
+  // 轉乘框工具 (T) 候選對象 ID（合併站群優先）
+  const transferCandidateIds = [
+    ...state.selection.groupIds,
+    ...state.selection.stationIds,
+  ];
+
+  // 選取模式 (V) 下多選車站／站群時，計算可供合併與建立轉乘框的目標清單
+  const multiSelectEntityIds =
+    state.activeTool === 'select' &&
+    state.selection.stationIds.length + state.selection.groupIds.length >= 2
+      ? [...state.selection.groupIds, ...state.selection.stationIds]
+      : [];
   const multiSelectStationIds = (() => {
-    if (state.activeTool !== 'select') return [];
-    const totalEntities =
-      state.selection.stationIds.length + state.selection.groupIds.length;
-    if (totalEntities < 2) return [];
+    if (multiSelectEntityIds.length < 2) return [];
     return [
       ...state.selection.stationIds,
       ...state.selection.groupIds.flatMap(
@@ -348,26 +387,345 @@ export const InspectorPanel: React.FC = () => {
               </section>
             )}
 
-            {/* 0V-Multi. 選取模式下多選車站／站群（Shift 點選或框選）快捷合併卡片 */}
-            {multiSelectStationIds.length >= 2 && (
+            {/* 0T. 轉乘框工具 (T) 專屬操作卡片 */}
+            {state.activeTool === 'transfer-frame' && (
+              <section className="panel-section context-card is-violet-card">
+                <div className="panel-heading">
+                  <span>
+                    轉乘框工具（T）· 已選 {transferCandidateIds.length} 個對象
+                  </span>
+                </div>
+
+                <div className="stacked-field">
+                  <span>預設轉乘框樣式</span>
+                  <div className="chip-row">
+                    {TRANSFER_FRAME_TYPE_OPTIONS.map((opt) => (
+                      <button
+                        key={`def-tf-${opt.value}`}
+                        type="button"
+                        className={`mini-chip ${
+                          state.defaultTransferFrameType === opt.value
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        title={opt.desc}
+                        onClick={() => setDefaultTransferFrameType(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {transferCandidateIds.length > 0 ? (
+                  <div className="chip-row">
+                    {state.selection.groupIds.map((gid) => {
+                      const grp = stationGroups[gid];
+                      if (!grp) return null;
+                      return (
+                        <span key={gid} className="mini-chip is-active">
+                          {grp.label.name || '合併站'}（{grp.stationIds.length}連）
+                        </span>
+                      );
+                    })}
+                    {state.selection.stationIds.map((sid) => {
+                      const st = stations[sid];
+                      if (!st) return null;
+                      return (
+                        <span key={sid} className="mini-chip is-active">
+                          {st.label.name || st.badgeCode || '車站'}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="micro-tip">
+                    點選或拖曳框選 2 個以上車站或合併站群，即可建立實線／虛線外框、底色轉乘區或啞鈴連接通道管。
+                  </div>
+                )}
+
+                <div className="demo-actions-row">
+                  <button
+                    id="btn-panel-confirm-transfer"
+                    type="button"
+                    className="primary-full-btn is-violet"
+                    disabled={transferCandidateIds.length < 2}
+                    onClick={() => createTransferFrame(transferCandidateIds)}
+                  >
+                    <Frame size={13} />
+                    <span>建立轉乘框 (Enter)</span>
+                  </button>
+                  <button
+                    id="btn-panel-clear-transfer"
+                    type="button"
+                    className="secondary-btn"
+                    disabled={transferCandidateIds.length === 0}
+                    onClick={clearSelection}
+                  >
+                    <span>清除選取 (Esc)</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* 0TF. 選中單一轉乘框（TransferFrame）編輯卡片 */}
+            {selectedTransferFrame && (
+              <section className="panel-section context-card is-violet-card">
+                <div className="panel-heading">
+                  <span>
+                    編輯轉乘框（{selectedFrameTargets.length} 個對象）
+                  </span>
+                  <button
+                    type="button"
+                    className="row-icon-btn is-danger"
+                    title="刪除此轉乘框（保留內部車站）(Delete)"
+                    onClick={() => deleteTransferFrame(selectedTransferFrame.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+
+                {/* 涵蓋對象清單 */}
+                <div className="chip-row">
+                  {selectedFrameTargets.map((t) => (
+                    <span key={t.id} className="mini-chip">
+                      {t.labelName}
+                      {t.kind === 'group' ? `（${t.memberStations.length}連）` : ''}
+                    </span>
+                  ))}
+                </div>
+
+                {/* 5 種轉乘框視覺類型 */}
+                <div className="stacked-field">
+                  <span>轉乘顯示樣式</span>
+                  <div className="chip-row">
+                    {TRANSFER_FRAME_TYPE_OPTIONS.map((opt) => (
+                      <button
+                        key={`tf-${opt.value}`}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedTransferFrame.frameType === opt.value
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        title={opt.desc}
+                        onClick={() =>
+                          updateTransferFrame(
+                            selectedTransferFrame.id,
+                            { frameType: opt.value },
+                            true
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 外距 Padding 調整（框線與底色區塊樣式適用） */}
+                {(selectedTransferFrame.frameType === 'box-solid' ||
+                  selectedTransferFrame.frameType === 'box-dashed' ||
+                  selectedTransferFrame.frameType === 'tinted-zone') && (
+                  <div className="field-row">
+                    <span className="field-label">外框留白（格）</span>
+                    <div className="range-group">
+                      <input
+                        id="input-transfer-padding"
+                        type="range"
+                        min={0.55}
+                        max={1.4}
+                        step={0.05}
+                        value={selectedTransferFrame.padding}
+                        onChange={(e) =>
+                          updateTransferFrame(
+                            selectedTransferFrame.id,
+                            { padding: parseFloat(e.target.value) },
+                            false
+                          )
+                        }
+                      />
+                      <span className="mono-val">
+                        {selectedTransferFrame.padding.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* 框線色與區域底色 */}
+                <div className="dual-color-row">
+                  <label className="field-row">
+                    <span className="field-label">
+                      {selectedTransferFrame.frameType === 'connector-tube'
+                        ? '通道外框色'
+                        : selectedTransferFrame.frameType === 'connector-dashed'
+                          ? '虛線顏色'
+                          : '框線顏色'}
+                    </span>
+                    <span className="color-input-btn">
+                      <input
+                        type="color"
+                        value={selectedTransferFrame.strokeColor}
+                        onChange={(e) =>
+                          updateTransferFrame(
+                            selectedTransferFrame.id,
+                            { strokeColor: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>
+                        {selectedTransferFrame.strokeColor.toUpperCase()}
+                      </span>
+                    </span>
+                  </label>
+
+                  {selectedTransferFrame.frameType === 'tinted-zone' && (
+                    <label className="field-row">
+                      <span className="field-label">區域底色</span>
+                      <span className="color-input-btn">
+                        <input
+                          type="color"
+                          value={selectedTransferFrame.fillColor}
+                          onChange={(e) =>
+                            updateTransferFrame(
+                              selectedTransferFrame.id,
+                              { fillColor: e.target.value },
+                              false
+                            )
+                          }
+                        />
+                        <span>
+                          {selectedTransferFrame.fillColor.toUpperCase()}
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
+
+                {/* 共名 vs 異名切換 */}
+                <div className="field-row">
+                  <span
+                    className="field-label"
+                    title="開啟時隱藏框內各成員站原站名，改於轉乘框外側顯示單一統一站名（如三鐵共構同名轉乘）"
+                  >
+                    共名模式（統一顯示單一站名）
+                  </span>
+                  <button
+                    id="toggle-transfer-shared-label"
+                    type="button"
+                    role="switch"
+                    aria-checked={selectedTransferFrame.sharedLabel}
+                    className={`toggle-switch ${
+                      selectedTransferFrame.sharedLabel ? 'is-on' : ''
+                    }`}
+                    onClick={() =>
+                      updateTransferFrame(
+                        selectedTransferFrame.id,
+                        { sharedLabel: !selectedTransferFrame.sharedLabel },
+                        true
+                      )
+                    }
+                  />
+                </div>
+
+                {/* 共名模式站名與 8 方位編輯 */}
+                {selectedTransferFrame.sharedLabel && (
+                  <div className="station-role-anchor-row">
+                    <label className="stacked-field" style={{ flex: 1 }}>
+                      <span>統一轉乘站名</span>
+                      <input
+                        id="input-transfer-label-name"
+                        type="text"
+                        className="text-input"
+                        value={selectedTransferFrame.label?.name ?? ''}
+                        onChange={(e) =>
+                          updateTransferFrameLabel(
+                            selectedTransferFrame.id,
+                            { name: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                    </label>
+
+                    <div className="stacked-field">
+                      <span>站名方位</span>
+                      <div
+                        className="anchor-pad"
+                        role="group"
+                        aria-label="轉乘框站名 8 方位"
+                      >
+                        {ANCHOR_GRID.map((dir, i) =>
+                          dir ? (
+                            <button
+                              key={`tf-dir-${dir}`}
+                              type="button"
+                              className={`anchor-cell ${
+                                (selectedTransferFrame.label?.anchor ?? 'N') ===
+                                dir
+                                  ? 'is-active'
+                                  : ''
+                              }`}
+                              title={`站名置於 ${dir}`}
+                              onClick={() =>
+                                updateTransferFrameLabel(
+                                  selectedTransferFrame.id,
+                                  { anchor: dir },
+                                  true
+                                )
+                              }
+                            >
+                              {ANCHOR_ARROWS[dir]}
+                            </button>
+                          ) : (
+                            <span
+                              key={`tf-center-${i}`}
+                              className="anchor-center"
+                            />
+                          )
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="micro-tip">
+                  關閉共名時各站保留獨立名稱（如異名站外轉乘）；使用橡皮擦 (E) 點擊框線或通道可直接移除此轉乘框。
+                </div>
+              </section>
+            )}
+
+            {/* 0V-Multi. 選取模式下多選車站／站群（Shift 點選或框選）快捷合併與建立轉乘框卡片 */}
+            {multiSelectEntityIds.length >= 2 && (
               <section className="panel-section context-card is-teal-card">
                 <div className="panel-heading">
                   <span>
-                    已多選 {state.selection.stationIds.length + state.selection.groupIds.length}{' '}
-                    個車站項目
+                    已多選 {multiSelectEntityIds.length} 個車站項目
                   </span>
                 </div>
-                <button
-                  id="btn-multiselect-merge"
-                  type="button"
-                  className="primary-full-btn is-teal"
-                  onClick={() => mergeStations(multiSelectStationIds)}
-                >
-                  <Combine size={13} />
-                  <span>合併為多連站（{multiSelectStationIds.length} 站）</span>
-                </button>
+                <div className="demo-actions-row">
+                  <button
+                    id="btn-multiselect-merge"
+                    type="button"
+                    className="primary-full-btn is-teal"
+                    onClick={() => mergeStations(multiSelectStationIds)}
+                  >
+                    <Combine size={13} />
+                    <span>合併多連站</span>
+                  </button>
+                  <button
+                    id="btn-multiselect-transfer"
+                    type="button"
+                    className="primary-full-btn is-violet"
+                    onClick={() => createTransferFrame(multiSelectEntityIds)}
+                  >
+                    <Frame size={13} />
+                    <span>建立轉乘框</span>
+                  </button>
+                </div>
                 <div className="micro-tip">
-                  按住 Shift 點選或拖曳空白區框選多個車站即可快速合併；按 Delete 可批次刪除。
+                  按住 Shift 點選或拖曳空白區框選多個車站即可快速合併或建立轉乘框；按 Delete 可刪除。
                 </div>
               </section>
             )}
@@ -1451,11 +1809,13 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">Tab / F</span>
                 <span>兩站間線路刪除工具</span>
                 <span className="kbd">X</span>
-                <span>拖曳車站脫離路線</span>
+                <span>合併車站／轉乘框工具</span>
+                <span className="kbd">M / T</span>
+                <span>拖曳車站脫離路線／多選</span>
                 <span className="kbd">按住 Shift</span>
                 <span>平移畫布</span>
                 <span className="kbd">空白鍵 / 右鍵</span>
-                <span>刪除選中路徑或車站</span>
+                <span>刪除選中元素</span>
                 <span className="kbd">Delete</span>
                 <span>復原 / 重做</span>
                 <span className="kbd">Ctrl+Z / Y</span>
@@ -1463,7 +1823,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              階段 3 與階段 4 已完成：支援智慧 8 方位拉線與道岔分岔、頂點／中點／整段局部編輯、線上自動吸附放站（7 種 1×1 樣式）、沿線滑動，以及「站間線路刪除工具 (X)」；下一步（階段 5）將實作雙連／多連合併車站與轉乘框工具！
+              階段 5 已完成：支援合併車站工具（M，直線膠囊＋非直線純向量雙層聯集、純白／色點／編號三模式、整組拖曳與取消合併）與轉乘框工具（T，5 種外框／底色／啞鈴通道管樣式、共名／異名切換）；下一步（階段 6）將實作獨立站名顯示系統與 4 套風格預設集！
             </div>
           </>
         )}

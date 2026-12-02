@@ -3,7 +3,9 @@ import {
   createDefaultLabel,
   createInitialProject,
   createShowcasePaths,
+  createShowcaseStationGroups,
   createShowcaseStations,
+  createShowcaseTransferFrames,
   createStarterLines,
   TRANSIT_COLOR_SWATCHES,
 } from '../data/presets';
@@ -1113,8 +1115,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         lines: createStarterLines(),
         paths: createShowcasePaths(),
         stations: createShowcaseStations(),
-        stationGroups: {},
-        transferFrames: {},
+        stationGroups: createShowcaseStationGroups(),
+        transferFrames: createShowcaseTransferFrames(),
       }),
     });
   }, []);

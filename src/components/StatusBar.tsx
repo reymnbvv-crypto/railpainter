@@ -16,6 +16,8 @@ export const StatusBar: React.FC = () => {
   const lineCount = Object.keys(project.lines).length;
   const pathCount = Object.keys(project.paths).length;
   const stationCount = Object.keys(project.stations).length;
+  const groupCount = Object.keys(project.stationGroups).length;
+  const frameCount = Object.keys(project.transferFrames).length;
 
   return (
     <footer className="statusbar" role="status">
@@ -48,6 +50,18 @@ export const StatusBar: React.FC = () => {
           路線 <span className="status-mono">{lineCount}</span> · 路徑{' '}
           <span className="status-mono">{pathCount}</span> · 車站{' '}
           <span className="status-mono">{stationCount}</span>
+          {groupCount > 0 && (
+            <>
+              {' '}
+              · 合併站 <span className="status-mono">{groupCount}</span>
+            </>
+          )}
+          {frameCount > 0 && (
+            <>
+              {' '}
+              · 轉乘框 <span className="status-mono">{frameCount}</span>
+            </>
+          )}
         </span>
         <span className="status-item">
           縮放 <span className="status-mono">{Math.round(viewport.zoom * 100)}%</span>

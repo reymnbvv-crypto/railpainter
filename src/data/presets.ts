@@ -278,7 +278,7 @@ export function createShowcasePaths(): ProjectData['paths'] {
   };
 }
 
-/** 建立示範車站（完整展示 1×1 多樣式、共點轉乘與站間刪線範例） */
+/** 建立示範車站（完整展示 1×1 多樣式、共點轉乘、雙連合併站與轉乘框範例） */
 export function createShowcaseStations(): ProjectData['stations'] {
   return {
     st_bl_west: {
@@ -291,6 +291,16 @@ export function createShowcaseStations(): ProjectData['stations'] {
       groupId: null,
       label: { ...createDefaultLabel('板橋'), anchor: 'S' },
     },
+    st_hub_orange: {
+      id: 'st_hub_orange',
+      x: 1,
+      y: 0,
+      style: 'circle-line',
+      badgeCode: 'O12',
+      role: 'normal',
+      groupId: 'grp_taipei_hub',
+      label: { ...createDefaultLabel('台北車站'), anchor: 'NW' },
+    },
     st_hub_center: {
       id: 'st_hub_center',
       x: 1,
@@ -298,8 +308,18 @@ export function createShowcaseStations(): ProjectData['stations'] {
       style: 'badge',
       badgeCode: 'BL12',
       role: 'terminus',
-      groupId: null,
+      groupId: 'grp_taipei_hub',
       label: { ...createDefaultLabel('台北車站'), anchor: 'SE' },
+    },
+    st_tra_taipei: {
+      id: 'st_tra_taipei',
+      x: 2,
+      y: 2,
+      style: 'rounded-square',
+      badgeCode: 'TRA',
+      role: 'express',
+      groupId: null,
+      label: { ...createDefaultLabel('台鐵台北'), anchor: 'SE' },
     },
     st_bl_east: {
       id: 'st_bl_east',
@@ -313,13 +333,13 @@ export function createShowcaseStations(): ProjectData['stations'] {
     },
     st_o_daqi: {
       id: 'st_o_daqi',
-      x: 1,
+      x: -4,
       y: 0,
       style: 'circle-line',
-      badgeCode: 'O12',
+      badgeCode: 'O14',
       role: 'normal',
       groupId: null,
-      label: { ...createDefaultLabel('大橋頭'), anchor: 'NE' },
+      label: { ...createDefaultLabel('大橋頭'), anchor: 'N' },
     },
     st_o_luzhou: {
       id: 'st_o_luzhou',
@@ -384,7 +404,38 @@ export function createShowcaseStations(): ProjectData['stations'] {
   };
 }
 
-/** 建立全新專案初始資料（內附多樣式示範線網與車站，可隨時一鍵清空） */
+/** 建立示範合併車站（雙連膠囊轉乘大站） */
+export function createShowcaseStationGroups(): ProjectData['stationGroups'] {
+  return {
+    grp_taipei_hub: {
+      id: 'grp_taipei_hub',
+      stationIds: ['st_hub_orange', 'st_hub_center'],
+      shapeMode: 'auto-pill',
+      innerStyle: 'show-badges',
+      borderColor: '#0F172A',
+      fillColor: '#FFFFFF',
+      label: { ...createDefaultLabel('台北車站'), anchor: 'NW', bold: true },
+    },
+  };
+}
+
+/** 建立示範轉乘框（呈現雙連合併站與鄰近鐵路站之站外轉乘框） */
+export function createShowcaseTransferFrames(): ProjectData['transferFrames'] {
+  return {
+    tf_taipei_hub: {
+      id: 'tf_taipei_hub',
+      targetIds: ['grp_taipei_hub', 'st_tra_taipei'],
+      frameType: 'box-dashed',
+      padding: 0.72,
+      strokeColor: '#334155',
+      fillColor: '#0E62C6',
+      sharedLabel: false,
+      label: { ...createDefaultLabel('台北車站轉乘區'), anchor: 'NW', bold: true },
+    },
+  };
+}
+
+/** 建立全新專案初始資料（內附多樣式示範線網、合併車站與轉乘框，可隨時一鍵清空） */
 export function createInitialProject(): ProjectData {
   return {
     version: 1,
@@ -401,7 +452,7 @@ export function createInitialProject(): ProjectData {
     lines: createStarterLines(),
     paths: createShowcasePaths(),
     stations: createShowcaseStations(),
-    stationGroups: {},
-    transferFrames: {},
+    stationGroups: createShowcaseStationGroups(),
+    transferFrames: createShowcaseTransferFrames(),
   };
 }
