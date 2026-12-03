@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type {
+  GlobalTriState,
   LabelAnchor,
   LabelAuxIcon,
   MapSettings,
@@ -410,6 +411,13 @@ function renderVerticalMetaColumn(
   return <g>{elements}</g>;
 }
 
+/** 依全域三段式覆寫設定（依各站／全開／全關）解析最終生效布林值 */
+function resolveGlobalTriFlag(mode: GlobalTriState, localValue: boolean): boolean {
+  if (mode === 'on') return true;
+  if (mode === 'off') return false;
+  return localValue;
+}
+
 /** 渲染單一水平／斜排文字區塊（含徽章＋附屬圖示、主站名、雙語副站名與白色 Halo） */
 function renderHorizontalBlock(
   item: LabelRenderItem,
@@ -418,7 +426,19 @@ function renderHorizontalBlock(
   vAlign: VAlign
 ) {
   const { label, badges, emphasize } = item;
-  const activeBadges = label.showLineBadges ? badges : [];
+  const showBadges = resolveGlobalTriFlag(
+    settings.globalLineBadges,
+    label.showLineBadges
+  );
+  const isBold = resolveGlobalTriFlag(
+    settings.globalLabelBold,
+    label.bold || emphasize
+  );
+  const haloEnabled = resolveGlobalTriFlag(
+    settings.globalLabelHalo,
+    label.haloEnabled
+  );
+  const activeBadges = showBadges ? badges : [];
   const hasMeta = activeBadges.length > 0 || label.icons.length > 0;
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
@@ -437,9 +457,10 @@ function renderHorizontalBlock(
   const nameBaselineY = blockTopY + metaH + fontSize * 0.92;
   const subBaselineY = blockTopY + metaH + nameH + subFontSize * 0.9;
 
-  const haloStroke = label.haloEnabled ? settings.backgroundColor : 'none';
-  const haloWidth = label.haloEnabled ? label.haloWidth : 0;
-  const subHaloWidth = label.haloEnabled ? Math.max(2, label.haloWidth * 0.78) : 0;
+  const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
+  const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
+  const haloWidth = haloEnabled ? baseHaloW : 0;
+  const subHaloWidth = haloEnabled ? Math.max(2, baseHaloW * 0.78) : 0;
 
   return (
     <>
@@ -450,7 +471,7 @@ function renderHorizontalBlock(
           hAlign,
           metaY,
           settings.backgroundColor,
-          label.haloEnabled
+          haloEnabled
         )}
 
       <text
@@ -458,7 +479,7 @@ function renderHorizontalBlock(
         y={nameBaselineY}
         textAnchor={hAlign}
         fontSize={fontSize}
-        fontWeight={label.bold || emphasize ? 700 : 500}
+        fontWeight={isBold ? 700 : 500}
         fontFamily="Noto Sans TC, Inter, sans-serif"
         fill="#0F172A"
         stroke={haloStroke}
@@ -500,7 +521,19 @@ function renderVerticalBlock(
   vAlign: VAlign
 ) {
   const { label, badges, emphasize } = item;
-  const activeBadges = label.showLineBadges ? badges : [];
+  const showBadges = resolveGlobalTriFlag(
+    settings.globalLineBadges,
+    label.showLineBadges
+  );
+  const isBold = resolveGlobalTriFlag(
+    settings.globalLabelBold,
+    label.bold || emphasize
+  );
+  const haloEnabled = resolveGlobalTriFlag(
+    settings.globalLabelHalo,
+    label.haloEnabled
+  );
+  const activeBadges = showBadges ? badges : [];
   const hasIcons = label.icons.length > 0;
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
@@ -531,9 +564,10 @@ function renderVerticalBlock(
   const metaStartY = blockTopY;
   const firstCharBaselineY = blockTopY + metaH + fontSize * 0.92;
 
-  const haloStroke = label.haloEnabled ? settings.backgroundColor : 'none';
-  const haloWidth = label.haloEnabled ? label.haloWidth : 0;
-  const subHaloWidth = label.haloEnabled ? Math.max(2, label.haloWidth * 0.75) : 0;
+  const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
+  const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
+  const haloWidth = haloEnabled ? baseHaloW : 0;
+  const subHaloWidth = haloEnabled ? Math.max(2, baseHaloW * 0.75) : 0;
 
   // 英文副站名於直排中緊貼右側旋轉 90° 展開
   const subX = colX + fontSize * 0.68;
@@ -548,7 +582,7 @@ function renderVerticalBlock(
           colX,
           metaStartY,
           settings.backgroundColor,
-          label.haloEnabled
+          haloEnabled
         )}
 
       <text
@@ -556,7 +590,7 @@ function renderVerticalBlock(
         y={firstCharBaselineY}
         textAnchor="middle"
         fontSize={fontSize}
-        fontWeight={label.bold || emphasize ? 700 : 500}
+        fontWeight={isBold ? 700 : 500}
         fontFamily="Noto Sans TC, Inter, sans-serif"
         fill="#0F172A"
         stroke={haloStroke}
@@ -609,6 +643,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
   onLabelPointerDown,
 }) => {
   const items = useMemo(() => {
+    if (!settings.showStationNames) return [];
     const selectedStationSet = new Set(selectedStationIds);
     const selectedGroupSet = new Set(selectedGroupIds);
     const selectedFrameSet = new Set(selectedFrameIds);
@@ -699,6 +734,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
 
     return list;
   }, [
+    settings.showStationNames,
     stations,
     stationGroups,
     transferFrames,

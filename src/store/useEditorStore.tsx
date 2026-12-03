@@ -326,6 +326,9 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
           backgroundColor: spec.backgroundColor,
           cornerRadius: spec.cornerRadius,
           showSubNames: spec.showSubNames,
+          globalLineBadges: 'follow',
+          globalLabelBold: 'follow',
+          globalLabelHalo: 'follow',
           themePreset: spec.id,
         },
         stations: nextStations,
@@ -1068,8 +1071,24 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             label: {
               ...createDefaultLabel(`車站 ${count}`),
               anchor,
-              showLineBadges: themeSpec?.showLineBadges ?? true,
-              bold: themeSpec?.stationBold ?? true,
+              showLineBadges:
+                prev.settings.globalLineBadges === 'on'
+                  ? true
+                  : prev.settings.globalLineBadges === 'off'
+                    ? false
+                    : themeSpec?.showLineBadges ?? true,
+              bold:
+                prev.settings.globalLabelBold === 'on'
+                  ? true
+                  : prev.settings.globalLabelBold === 'off'
+                    ? false
+                    : themeSpec?.stationBold ?? true,
+              haloEnabled:
+                prev.settings.globalLabelHalo === 'on'
+                  ? true
+                  : prev.settings.globalLabelHalo === 'off'
+                    ? false
+                    : true,
               fontSize: themeSpec?.stationFontSize ?? 13,
               haloWidth: themeSpec?.haloWidth ?? 3.5,
             },

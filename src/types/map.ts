@@ -16,7 +16,10 @@ export type GridSnapStep = 1 | 0.5;
 export type GridDisplayMode = 'lines' | 'dots' | 'none';
 
 /** 線路寬度比例（以 1 格網格寬度為基準） */
-export type LineWidthScale = 1 | 0.85 | 0.7;
+export type LineWidthScale = 1 | 0.85 | 0.7 | 0.5;
+
+/** 全域三段式車站視覺覆寫模式：follow 依各站個別設定、on 全圖強制開啟、off 全圖強制關閉 */
+export type GlobalTriState = 'follow' | 'on' | 'off';
 
 /** 線路視覺樣式 */
 export type LineVisualStyle = 'solid' | 'striped' | 'hollow' | 'dashed';
@@ -44,6 +47,8 @@ export interface SegmentOverride {
 export interface RailLine {
   id: string;
   name: string;
+  /** 路線副名稱（例如英文／外語名，供圖例雙語顯示） */
+  subName?: string;
   code: string;
   color: string;
   /** 副色（主要用於雙色相間鐵路樣式，例如白／黑／紅） */
@@ -181,8 +186,16 @@ export interface MapSettings {
   gridStyle: Exclude<GridDisplayMode, 'none'>;
   /** 預設路徑轉彎圓角半徑（單位：格） */
   cornerRadius: number;
+  /** 全域顯示站名總開關（非破壞性隱藏／恢復所有站名） */
+  showStationNames: boolean;
   /** 是否全域顯示副站名（英文／外語） */
   showSubNames: boolean;
+  /** 全域路線編號徽章覆寫（依各站／全開／全關） */
+  globalLineBadges: GlobalTriState;
+  /** 全域站名粗體覆寫（依各站／全開／全關） */
+  globalLabelBold: GlobalTriState;
+  /** 全域站名外描邊 Halo 覆寫（依各站／全開／全關） */
+  globalLabelHalo: GlobalTriState;
   /** 平移整段線路時是否自動帶動線上車站與交會支線 */
   moveStationsWithLine: boolean;
   themePreset: MapThemePreset;

@@ -56,12 +56,13 @@ export function createDefaultLabel(name = '新車站'): StationLabel {
   };
 }
 
-/** 預設內建示範路線組（涵蓋 1.0 / 0.85 / 0.7 與純色／雙色鐵路／空心雙線） */
+/** 預設內建示範路線組（涵蓋 1.0 / 0.85 / 0.7 / 0.5 與純色／雙色鐵路／空心雙線） */
 export function createStarterLines(): Record<string, RailLine> {
   return {
     line_bl: {
       id: 'line_bl',
       name: '藍線（主幹捷運）',
+      subName: 'Blue Line',
       code: 'BL',
       color: '#0070BD',
       secondaryColor: '#FFFFFF',
@@ -76,6 +77,7 @@ export function createStarterLines(): Record<string, RailLine> {
     line_o: {
       id: 'line_o',
       name: '橘線（分岔幹線）',
+      subName: 'Orange Line',
       code: 'O',
       color: '#F59E0B',
       secondaryColor: '#FFFFFF',
@@ -90,6 +92,7 @@ export function createStarterLines(): Record<string, RailLine> {
     line_g: {
       id: 'line_g',
       name: '綠線（次幹捷運）',
+      subName: 'Green Line',
       code: 'G',
       color: '#008659',
       secondaryColor: '#FFFFFF',
@@ -104,6 +107,7 @@ export function createStarterLines(): Record<string, RailLine> {
     line_tra: {
       id: 'line_tra',
       name: '傳統鐵路（黑白相間）',
+      subName: 'Conventional Rail',
       code: 'TRA',
       color: '#1F2937',
       secondaryColor: '#FFFFFF',
@@ -118,6 +122,7 @@ export function createStarterLines(): Record<string, RailLine> {
     line_lrt: {
       id: 'line_lrt',
       name: '輕軌支線',
+      subName: 'Light Rail',
       code: 'LRT',
       color: '#00A7E1',
       secondaryColor: '#FFFFFF',
@@ -599,7 +604,11 @@ export function createInitialProject(): ProjectData {
       showGrid: true,
       gridStyle: 'lines',
       cornerRadius: 0.75,
+      showStationNames: true,
       showSubNames: true,
+      globalLineBadges: 'follow',
+      globalLabelBold: 'follow',
+      globalLabelHalo: 'follow',
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },

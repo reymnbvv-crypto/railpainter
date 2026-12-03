@@ -1,4 +1,9 @@
-import type { GridPoint, JunctionTurnMode, RailPath } from '../types/map';
+import type {
+  GridPoint,
+  JunctionTurnMode,
+  RailPath,
+  SegmentOverride,
+} from '../types/map';
 import { GRID_UNIT } from './grid';
 
 interface Vec2 {
@@ -242,12 +247,27 @@ function computeJunctionArc(
   };
 }
 
+export interface CompiledOverrideSegment {
+  segIndex: number;
+  override: SegmentOverride;
+  /** 此覆寫線段（已依兩端圓角與道岔精準裁切）之獨立 SVG path d */
+  d: string;
+  /** 若此覆寫段銜接自由起點，提供圓帽座標 */
+  freeStartPt: Vec2 | null;
+  /** 若此覆寫段銜接自由終點，提供圓帽座標 */
+  freeEndPt: Vec2 | null;
+}
+
 export interface CompiledPathGeometry {
   pathId: string;
-  /** 主路徑 SVG d（包含所有平滑圓角與主道岔切線） */
+  /** 主路徑 SVG d（已排除局部覆寫區段，包含平滑圓角與主道岔切線） */
   mainD: string;
-  /** 內層延伸路徑 SVG d（供空心雙線／雙色鐵路內心填補交會處亞像素縫隙） */
+  /** 內層延伸路徑 SVG d（已排除局部覆寫區段，供空心雙線／雙色鐵路內心填補縫隙） */
   innerD: string;
+  /** 未排除覆寫段之完整路徑 SVG d（專供選取高亮虛線外框使用） */
+  fullD: string;
+  /** 獨立切段編譯之局部樣式覆寫線段（免用底色遮罩，跨水域完全透明無破圖） */
+  overriddenSegments: CompiledOverrideSegment[];
   /** 若採 'both' 雙向道岔，額外產出的另一側輔助切線圓弧 d */
   extraArcsD: string[];
   extraInnerArcsD: string[];
@@ -256,9 +276,9 @@ export interface CompiledPathGeometry {
   hasEndJunction: boolean;
   /** 是否為閉合環線 */
   closed: boolean;
-  /** 自由起點世界座標（未接道岔且非閉合時有效） */
+  /** 自由起點世界座標（未接道岔、非閉合且第 0 段未被覆寫時有效） */
   freeStartPt: Vec2 | null;
-  /** 自由終點世界座標（未接道岔且非閉合時有效） */
+  /** 自由終點世界座標（未接道岔、非閉合且末段未被覆寫時有效） */
   freeEndPt: Vec2 | null;
 }
 
@@ -371,6 +391,8 @@ export function compileLinePaths(
         pathId: p.id,
         mainD: '',
         innerD: '',
+        fullD: '',
+        overriddenSegments: [],
         extraArcsD: [],
         extraInnerArcsD: [],
         hasStartJunction: false,
@@ -383,8 +405,9 @@ export function compileLinePaths(
 
     // 若此路徑端點有支線做對稱道岔，將端點微調回退至切點 T1（僅供主路徑渲染）
     const pts = rawPts.map((pt) => ({ ...pt }));
-    const trimStartPx = !p.closed ? endpointTrimStart.get(p.id) ?? 0 : 0;
-    const trimEndPx = !p.closed ? endpointTrimEnd.get(p.id) ?? 0 : 0;
+    const isClosed = Boolean(p.closed);
+    const trimStartPx = !isClosed ? endpointTrimStart.get(p.id) ?? 0 : 0;
+    const trimEndPx = !isClosed ? endpointTrimEnd.get(p.id) ?? 0 : 0;
     if (trimStartPx > 0.5 && pts.length >= 2) {
       const segVec = sub(pts[1], pts[0]);
       const segLen = len(segVec);
@@ -406,89 +429,170 @@ export function compileLinePaths(
     const primaryStartArc = startArcs[0] ?? null;
     const primaryEndArc = endArcs[0] ?? null;
 
-    const mainD = buildSingleRoundedPath(
+    const hasStartJunction = Boolean(primaryStartArc) || trimStartPx > 0.5;
+    const hasEndJunction = Boolean(primaryEndArc) || trimEndPx > 0.5;
+
+    // 篩選出實際有效的單段樣式覆寫
+    const segCount = isClosed ? pts.length : pts.length - 1;
+    const activeOverrides = new Map<number, SegmentOverride>();
+    if (p.segmentOverrides) {
+      for (const [k, ov] of Object.entries(p.segmentOverrides)) {
+        const idx = Number(k);
+        if (
+          Number.isInteger(idx) &&
+          idx >= 0 &&
+          idx < segCount &&
+          hasActiveSegmentOverride(ov)
+        ) {
+          activeOverrides.set(idx, ov);
+        }
+      }
+    }
+
+    const corners = computePathCorners(
       pts,
       R,
-      Boolean(p.closed),
+      isClosed,
+      primaryStartArc,
+      primaryEndArc
+    );
+    const fullD = buildSingleRoundedPathWithCorners(
+      pts,
+      corners,
+      isClosed,
       primaryStartArc,
       primaryEndArc,
       0
     );
 
-    // 內層與無縫外層在道岔切點向主幹內延伸 1.5px，完全消除縮放時之抗鋸齒細縫
-    const innerD = buildSingleRoundedPath(
-      pts,
-      R,
-      Boolean(p.closed),
-      primaryStartArc,
-      primaryEndArc,
-      1.5
-    );
+    let mainD: string;
+    let innerD: string;
+    let overriddenSegments: CompiledOverrideSegment[] = [];
+    const excludedSegs = new Set(activeOverrides.keys());
+
+    if (excludedSegs.size === 0) {
+      mainD = fullD;
+      // 內層與無縫外層在道岔切點向主幹內延伸 1.5px，完全消除縮放時之抗鋸齒細縫
+      innerD = buildSingleRoundedPathWithCorners(
+        pts,
+        corners,
+        isClosed,
+        primaryStartArc,
+        primaryEndArc,
+        1.5
+      );
+    } else {
+      mainD = buildBaseRoundedPathWithExclusions(
+        pts,
+        corners,
+        isClosed,
+        primaryStartArc,
+        primaryEndArc,
+        0,
+        excludedSegs
+      );
+      innerD = buildBaseRoundedPathWithExclusions(
+        pts,
+        corners,
+        isClosed,
+        primaryStartArc,
+        primaryEndArc,
+        1.5,
+        excludedSegs
+      );
+      overriddenSegments = buildOverrideSegments(
+        pts,
+        corners,
+        isClosed,
+        primaryStartArc,
+        primaryEndArc,
+        hasStartJunction,
+        hasEndJunction,
+        activeOverrides
+      );
+    }
 
     const extraArcsD: string[] = [];
     const extraInnerArcsD: string[] = [];
 
-    for (let i = 1; i < startArcs.length; i++) {
-      const arc = startArcs[i];
-      extraArcsD.push(
-        `M ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t2.x)} ${fmt(arc.t2.y)}`
-      );
-      const lead = add(arc.t1, scale(arc.trunkDir, 1.5));
-      extraInnerArcsD.push(
-        `M ${fmt(lead.x)} ${fmt(lead.y)} L ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t2.x)} ${fmt(arc.t2.y)}`
-      );
+    if (!excludedSegs.has(0)) {
+      for (let i = 1; i < startArcs.length; i++) {
+        const arc = startArcs[i];
+        extraArcsD.push(
+          `M ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t2.x)} ${fmt(arc.t2.y)}`
+        );
+        const lead = add(arc.t1, scale(arc.trunkDir, 1.5));
+        extraInnerArcsD.push(
+          `M ${fmt(lead.x)} ${fmt(lead.y)} L ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t2.x)} ${fmt(arc.t2.y)}`
+        );
+      }
     }
 
-    for (let i = 1; i < endArcs.length; i++) {
-      const arc = endArcs[i];
-      extraArcsD.push(
-        `M ${fmt(arc.t2.x)} ${fmt(arc.t2.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t1.x)} ${fmt(arc.t1.y)}`
-      );
-      const lead = add(arc.t1, scale(arc.trunkDir, 1.5));
-      extraInnerArcsD.push(
-        `M ${fmt(arc.t2.x)} ${fmt(arc.t2.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} L ${fmt(lead.x)} ${fmt(lead.y)}`
-      );
+    if (!excludedSegs.has(segCount - 1)) {
+      for (let i = 1; i < endArcs.length; i++) {
+        const arc = endArcs[i];
+        extraArcsD.push(
+          `M ${fmt(arc.t2.x)} ${fmt(arc.t2.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t1.x)} ${fmt(arc.t1.y)}`
+        );
+        const lead = add(arc.t1, scale(arc.trunkDir, 1.5));
+        extraInnerArcsD.push(
+          `M ${fmt(arc.t2.x)} ${fmt(arc.t2.y)} A ${fmt(arc.rEff)} ${fmt(arc.rEff)} 0 0 ${arc.sweep} ${fmt(arc.t1.x)} ${fmt(arc.t1.y)} L ${fmt(lead.x)} ${fmt(lead.y)}`
+        );
+      }
     }
-
-    const hasStartJunction = Boolean(primaryStartArc) || trimStartPx > 0.5;
-    const hasEndJunction = Boolean(primaryEndArc) || trimEndPx > 0.5;
 
     return {
       pathId: p.id,
       mainD,
       innerD,
+      fullD,
+      overriddenSegments,
       extraArcsD,
       extraInnerArcsD,
       hasStartJunction,
       hasEndJunction,
-      closed: Boolean(p.closed),
-      freeStartPt: !p.closed && !hasStartJunction ? pts[0] : null,
-      freeEndPt: !p.closed && !hasEndJunction ? pts[pts.length - 1] : null,
+      closed: isClosed,
+      freeStartPt:
+        !isClosed && !hasStartJunction && !excludedSegs.has(0) ? pts[0] : null,
+      freeEndPt:
+        !isClosed && !hasEndJunction && !excludedSegs.has(segCount - 1)
+          ? pts[pts.length - 1]
+          : null,
     };
   });
 }
 
-/** 將單條折線（含內角與起終點道岔圓弧）組合成精準 SVG path d */
-function buildSingleRoundedPath(
+interface CornerInfo {
+  t1: Vec2;
+  t2: Vec2;
+  rEff: number;
+  sweep: 0 | 1;
+}
+
+function hasActiveSegmentOverride(
+  ov: SegmentOverride | undefined
+): ov is SegmentOverride {
+  if (!ov) return false;
+  return (
+    ov.style !== undefined ||
+    ov.width !== undefined ||
+    ov.color !== undefined ||
+    ov.secondaryColor !== undefined
+  );
+}
+
+/** 預計算折線各內部頂點的真實圓弧切點與半徑 */
+function computePathCorners(
   pts: Vec2[],
   R: number,
   closed: boolean,
   startArc: JunctionArcSpec | null,
-  endArc: JunctionArcSpec | null,
-  junctionLeadInPx: number
-): string {
+  endArc: JunctionArcSpec | null
+): Map<number, CornerInfo> {
   const n = pts.length;
-  if (n < 2) return '';
-
-  // 預計算每個內部頂點的圓弧資訊
-  interface CornerInfo {
-    t1: Vec2;
-    t2: Vec2;
-    rEff: number;
-    sweep: 0 | 1;
-  }
-
   const corners = new Map<number, CornerInfo>();
+  if (n < 3 || R <= 0.5) return corners;
+
   const startIdx = closed ? 0 : 1;
   const endIdx = closed ? n - 1 : n - 2;
 
@@ -501,7 +605,7 @@ function buildSingleRoundedPath(
     const vNext = sub(next, curr);
     const lenPrev = len(vPrev);
     const lenNext = len(vNext);
-    if (lenPrev <= EPS || lenNext <= EPS || R <= 0.5) continue;
+    if (lenPrev <= EPS || lenNext <= EPS) continue;
 
     const uPrev = scale(vPrev, 1 / lenPrev);
     const uNext = scale(vNext, 1 / lenNext);
@@ -529,6 +633,40 @@ function buildSingleRoundedPath(
 
     corners.set(i, { t1, t2, rEff, sweep });
   }
+
+  return corners;
+}
+
+/** 將單條折線（含內角與起終點道岔圓弧）組合成精準 SVG path d */
+function buildSingleRoundedPath(
+  pts: Vec2[],
+  R: number,
+  closed: boolean,
+  startArc: JunctionArcSpec | null,
+  endArc: JunctionArcSpec | null,
+  junctionLeadInPx: number
+): string {
+  const corners = computePathCorners(pts, R, closed, startArc, endArc);
+  return buildSingleRoundedPathWithCorners(
+    pts,
+    corners,
+    closed,
+    startArc,
+    endArc,
+    junctionLeadInPx
+  );
+}
+
+function buildSingleRoundedPathWithCorners(
+  pts: Vec2[],
+  corners: Map<number, CornerInfo>,
+  closed: boolean,
+  startArc: JunctionArcSpec | null,
+  endArc: JunctionArcSpec | null,
+  junctionLeadInPx: number
+): string {
+  const n = pts.length;
+  if (n < 2) return '';
 
   const cmds: string[] = [];
 
@@ -596,6 +734,213 @@ function buildSingleRoundedPath(
   }
 
   return cmds.join(' ');
+}
+
+/**
+ * 編譯排除局部覆寫線段後的主路徑 SVG d：
+ * - 被覆寫之線段完全不繪製於主路徑中，徹底免除底色遮罩
+ * - 任一轉角若至少相鄰一條非覆寫線段，則保留於主路徑；若兩側皆覆寫，轉由覆寫段繪製
+ */
+function buildBaseRoundedPathWithExclusions(
+  pts: Vec2[],
+  corners: Map<number, CornerInfo>,
+  closed: boolean,
+  startArc: JunctionArcSpec | null,
+  endArc: JunctionArcSpec | null,
+  junctionLeadInPx: number,
+  excludedSegs: Set<number>
+): string {
+  const n = pts.length;
+  if (n < 2) return '';
+  const segCount = closed ? n : n - 1;
+  if (excludedSegs.size >= segCount) return '';
+
+  const cmds: string[] = [];
+  let pen: Vec2 | null = null;
+
+  const moveTo = (p: Vec2) => {
+    cmds.push(`M ${fmt(p.x)} ${fmt(p.y)}`);
+    pen = p;
+  };
+  const ensureAt = (p: Vec2) => {
+    if (!pen || len(sub(pen, p)) > 0.05) {
+      moveTo(p);
+    }
+  };
+  const lineTo = (p: Vec2) => {
+    cmds.push(`L ${fmt(p.x)} ${fmt(p.y)}`);
+    pen = p;
+  };
+  const arcTo = (r: number, sweep: 0 | 1, p: Vec2) => {
+    cmds.push(`A ${fmt(r)} ${fmt(r)} 0 0 ${sweep} ${fmt(p.x)} ${fmt(p.y)}`);
+    pen = p;
+  };
+
+  if (closed) {
+    // 從緊接於被排除線段後的第一條主線段起走，確保閉環剩餘連續區段維持單一不中斷 subpath
+    let startSeg = 0;
+    for (let s = 0; s < n; s++) {
+      if (!excludedSegs.has(s) && excludedSegs.has((s - 1 + n) % n)) {
+        startSeg = s;
+        break;
+      }
+    }
+
+    const firstCorner = corners.get(startSeg);
+    if (firstCorner) {
+      ensureAt(firstCorner.t1);
+      arcTo(firstCorner.rEff, firstCorner.sweep, firstCorner.t2);
+    }
+
+    for (let step = 0; step < n; step++) {
+      const i = (startSeg + step) % n;
+      const nextVertex = (i + 1) % n;
+      const segStart = corners.get(i)?.t2 ?? pts[i];
+      const segEnd = corners.get(nextVertex)?.t1 ?? pts[nextVertex];
+
+      if (!excludedSegs.has(i)) {
+        ensureAt(segStart);
+        lineTo(segEnd);
+      }
+
+      if (step < n - 1) {
+        const cNext = corners.get(nextVertex);
+        if (cNext && (!excludedSegs.has(i) || !excludedSegs.has(nextVertex))) {
+          ensureAt(cNext.t1);
+          arcTo(cNext.rEff, cNext.sweep, cNext.t2);
+        }
+      }
+    }
+    return cmds.join(' ');
+  }
+
+  // 開放路徑起點道岔（僅於第 0 段未被覆寫時留在主路徑）
+  if (startArc && !excludedSegs.has(0)) {
+    if (junctionLeadInPx > 0) {
+      const lead = add(startArc.t1, scale(startArc.trunkDir, junctionLeadInPx));
+      ensureAt(lead);
+      lineTo(startArc.t1);
+    } else {
+      ensureAt(startArc.t1);
+    }
+    arcTo(startArc.rEff, startArc.sweep, startArc.t2);
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const segStart =
+      i === 0
+        ? startArc
+          ? startArc.t2
+          : pts[0]
+        : corners.get(i)?.t2 ?? pts[i];
+    const segEnd =
+      i === n - 2
+        ? endArc
+          ? endArc.t2
+          : pts[n - 1]
+        : corners.get(i + 1)?.t1 ?? pts[i + 1];
+
+    if (!excludedSegs.has(i)) {
+      ensureAt(segStart);
+      lineTo(segEnd);
+    }
+
+    if (i < n - 2) {
+      const cNext = corners.get(i + 1);
+      if (cNext && (!excludedSegs.has(i) || !excludedSegs.has(i + 1))) {
+        ensureAt(cNext.t1);
+        arcTo(cNext.rEff, cNext.sweep, cNext.t2);
+      }
+    }
+  }
+
+  // 開放路徑終點道岔（僅於末段未被覆寫時留在主路徑）
+  if (endArc && !excludedSegs.has(n - 2)) {
+    ensureAt(endArc.t2);
+    arcTo(endArc.rEff, endArc.sweep, endArc.t1);
+    if (junctionLeadInPx > 0) {
+      lineTo(add(endArc.t1, scale(endArc.trunkDir, junctionLeadInPx)));
+    }
+  }
+
+  return cmds.join(' ');
+}
+
+/** 依已裁切之兩端切點與相鄰覆寫圓角，獨立編譯每段局部樣式覆寫路徑 */
+function buildOverrideSegments(
+  pts: Vec2[],
+  corners: Map<number, CornerInfo>,
+  closed: boolean,
+  startArc: JunctionArcSpec | null,
+  endArc: JunctionArcSpec | null,
+  hasStartJunction: boolean,
+  hasEndJunction: boolean,
+  activeOverrides: Map<number, SegmentOverride>
+): CompiledOverrideSegment[] {
+  const n = pts.length;
+  const segCount = closed ? n : n - 1;
+  const sortedEntries = Array.from(activeOverrides.entries()).sort(
+    (a, b) => a[0] - b[0]
+  );
+
+  const results: CompiledOverrideSegment[] = [];
+
+  for (const [segIndex, override] of sortedEntries) {
+    const cmds: string[] = [];
+    const nextVertex = (segIndex + 1) % n;
+
+    // 起點與可選起點道岔弧
+    if (!closed && segIndex === 0 && startArc) {
+      cmds.push(`M ${fmt(startArc.t1.x)} ${fmt(startArc.t1.y)}`);
+      cmds.push(
+        `A ${fmt(startArc.rEff)} ${fmt(startArc.rEff)} 0 0 ${startArc.sweep} ${fmt(startArc.t2.x)} ${fmt(startArc.t2.y)}`
+      );
+    } else {
+      const segStart =
+        !closed && segIndex === 0
+          ? pts[0]
+          : corners.get(segIndex)?.t2 ?? pts[segIndex];
+      cmds.push(`M ${fmt(segStart.x)} ${fmt(segStart.y)}`);
+    }
+
+    // 線段主體與可選終點道岔弧
+    if (!closed && segIndex === n - 2 && endArc) {
+      cmds.push(`L ${fmt(endArc.t2.x)} ${fmt(endArc.t2.y)}`);
+      cmds.push(
+        `A ${fmt(endArc.rEff)} ${fmt(endArc.rEff)} 0 0 ${endArc.sweep} ${fmt(endArc.t1.x)} ${fmt(endArc.t1.y)}`
+      );
+    } else {
+      const segEnd =
+        !closed && segIndex === n - 2
+          ? pts[n - 1]
+          : corners.get(nextVertex)?.t1 ?? pts[nextVertex];
+      cmds.push(`L ${fmt(segEnd.x)} ${fmt(segEnd.y)}`);
+
+      // 若下一段亦為覆寫段，該交角不在主路徑中，改由本段補齊平滑圓弧
+      const hasNextSeg = closed || segIndex < n - 2;
+      const nextSeg = (segIndex + 1) % segCount;
+      if (hasNextSeg && activeOverrides.has(nextSeg)) {
+        const cNext = corners.get(nextVertex);
+        if (cNext) {
+          cmds.push(
+            `A ${fmt(cNext.rEff)} ${fmt(cNext.rEff)} 0 0 ${cNext.sweep} ${fmt(cNext.t2.x)} ${fmt(cNext.t2.y)}`
+          );
+        }
+      }
+    }
+
+    results.push({
+      segIndex,
+      override,
+      d: cmds.join(' '),
+      freeStartPt:
+        !closed && segIndex === 0 && !hasStartJunction ? pts[0] : null,
+      freeEndPt:
+        !closed && segIndex === n - 2 && !hasEndJunction ? pts[n - 1] : null,
+    });
+  }
+
+  return results;
 }
 
 /** 編譯任意點列為平滑圓弧 SVG path d（供拉線即時預覽、橡皮擦與站間刪除高亮共用） */

@@ -762,11 +762,11 @@ select {
 
 .inspector-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   border-bottom: 1px solid var(--border);
   background: var(--bg-chrome);
-  padding: 6px 8px 0;
-  gap: 4px;
+  padding: 6px 6px 0;
+  gap: 3px;
 }
 
 .inspector-tab-btn {
@@ -774,15 +774,16 @@ select {
   border-bottom: none;
   border-radius: 7px 7px 0 0;
   background: transparent;
-  padding: 7px 8px;
-  font-size: 12px;
+  padding: 7px 4px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
+  white-space: nowrap;
   transition: color 0.14s ease, background 0.14s ease;
 }
 
@@ -992,15 +993,15 @@ select {
 
 .width-selector-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
 }
 
 .width-option-btn {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
-  padding: 7px 6px 6px;
+  padding: 7px 3px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1020,22 +1021,23 @@ select {
 }
 
 .width-bar-sample {
-  width: 34px;
+  width: 28px;
   border-radius: 999px;
   display: block;
 }
 
 .width-option-num {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--ink);
 }
 
 .width-option-hint {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 500;
   color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 .style-selector-grid {
@@ -2138,3 +2140,99 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+   V2A：全域站名視覺三段切換、覆寫提示與底圖／圖例分頁卡片
+   ============================================================================ */
+
+.tri-state-control {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+  min-width: 146px;
+}
+
+.tri-state-btn {
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.tri-state-btn:hover {
+  color: var(--ink);
+}
+
+.tri-state-btn.is-active {
+  background: var(--bg-panel);
+  color: var(--accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.tri-state-btn.is-active.is-off {
+  color: #B45309;
+}
+
+.global-override-banner {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  color: #92400E;
+  font-size: 11px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.v2-roadmap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v2-roadmap-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-chrome);
+}
+
+.v2-roadmap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.v2-roadmap-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.v2-roadmap-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+

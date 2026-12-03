@@ -23,12 +23,14 @@ import {
 } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type {
+  GlobalTriState,
   JunctionTurnMode,
   LabelAnchor,
   LabelAuxIcon,
   LabelOrientation,
   LineVisualStyle,
   LineWidthScale,
+  MapSettings,
   RailLine,
   StationGroupInnerStyle,
   StationLabel,
@@ -143,7 +145,14 @@ const STYLE_OPTIONS: { value: LineVisualStyle; label: string; desc: string }[] =
 const WIDTH_OPTIONS: { value: LineWidthScale; label: string; hint: string }[] = [
   { value: 1, label: '1.0', hint: '緊貼共線' },
   { value: 0.85, label: '0.85', hint: '次幹細縫' },
-  { value: 0.7, label: '0.7', hint: '輕軌／斜貼' },
+  { value: 0.7, label: '0.7', hint: '輕軌斜貼' },
+  { value: 0.5, label: '0.5', hint: '支線纜車' },
+];
+
+const GLOBAL_TRI_STATE_OPTIONS: { value: GlobalTriState; label: string }[] = [
+  { value: 'follow', label: '依各站' },
+  { value: 'on', label: '全開' },
+  { value: 'off', label: '全關' },
 ];
 
 const SWATCH_GROUPS: { id: 'taipei' | 'tokyo' | 'rail'; label: string }[] = [
@@ -203,6 +212,7 @@ function renderLinePreviewSwatch(line: RailLine) {
 /** 共用專業站名排版控制區塊（套用於獨立單站、合併站群與共名轉乘框） */
 const LabelEditorControls: React.FC<{
   label: StationLabel;
+  settings: MapSettings;
   idPrefix: string;
   showMainNameInput?: boolean;
   mainNameTitle?: string;
@@ -210,6 +220,7 @@ const LabelEditorControls: React.FC<{
   onAutoAnchor: () => void;
 }> = ({
   label,
+  settings,
   idPrefix,
   showMainNameInput = true,
   mainNameTitle = '站名文字',
@@ -217,6 +228,24 @@ const LabelEditorControls: React.FC<{
   onAutoAnchor,
 }) => {
   const hasOffset = label.offsetX !== 0 || label.offsetY !== 0;
+
+  const activeGlobalNotes: string[] = [];
+  if (!settings.showStationNames) activeGlobalNotes.push('站名全域隱藏');
+  if (settings.globalLineBadges !== 'follow') {
+    activeGlobalNotes.push(
+      `徽章${settings.globalLineBadges === 'on' ? '全開' : '全關'}`
+    );
+  }
+  if (settings.globalLabelBold !== 'follow') {
+    activeGlobalNotes.push(
+      `粗體${settings.globalLabelBold === 'on' ? '全開' : '全關'}`
+    );
+  }
+  if (settings.globalLabelHalo !== 'follow') {
+    activeGlobalNotes.push(
+      `描邊${settings.globalLabelHalo === 'on' ? '全開' : '全關'}`
+    );
+  }
 
   const toggleAuxIcon = (icon: LabelAuxIcon) => {
     const exists = label.icons.includes(icon);
@@ -229,6 +258,12 @@ const LabelEditorControls: React.FC<{
   return (
     <div className="label-subpanel">
       <div className="subcard-title">站名排版、雙語與徽章</div>
+
+      {activeGlobalNotes.length > 0 && (
+        <div className="global-override-banner">
+          全域覆寫生效中：{activeGlobalNotes.join(' · ')}（可至「畫布與全局」調整）
+        </div>
+      )}
 
       {showMainNameInput && (
         <label className="stacked-field">
@@ -467,7 +502,7 @@ export const InspectorPanel: React.FC = () => {
     clearCanvasPaths,
   } = useEditorStore();
 
-  const [activeTab, setActiveTab] = useState<'lines' | 'canvas'>('lines');
+  const [activeTab, setActiveTab] = useState<'lines' | 'layout' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
 
   const { settings, lines, paths, stations, stationGroups, transferFrames } =
@@ -598,7 +633,7 @@ export const InspectorPanel: React.FC = () => {
 
   return (
     <aside className="inspector" aria-label="路線與畫布設定面板">
-      {/* 面板頂部分頁切換 */}
+      {/* 面板頂部分頁切換（路線與元素｜底圖與圖例｜畫布與全局） */}
       <div className="inspector-tabs" role="tablist">
         <button
           id="tab-inspector-lines"
@@ -612,6 +647,16 @@ export const InspectorPanel: React.FC = () => {
           <span className="tab-count">{displayLines.length}</span>
         </button>
         <button
+          id="tab-inspector-layout"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'layout'}
+          className={`inspector-tab-btn ${activeTab === 'layout' ? 'is-active' : ''}`}
+          onClick={() => setActiveTab('layout')}
+        >
+          底圖與圖例
+        </button>
+        <button
           id="tab-inspector-canvas"
           type="button"
           role="tab"
@@ -619,7 +664,7 @@ export const InspectorPanel: React.FC = () => {
           className={`inspector-tab-btn ${activeTab === 'canvas' ? 'is-active' : ''}`}
           onClick={() => setActiveTab('canvas')}
         >
-          畫布與快捷鍵
+          畫布與全局
         </button>
       </div>
 
@@ -928,6 +973,7 @@ export const InspectorPanel: React.FC = () => {
                         selectedFrameTargets[0]?.labelName || '轉乘站'
                       )
                     }
+                    settings={settings}
                     idPrefix="transfer"
                     mainNameTitle="統一轉乘站名"
                     onPatch={(patch, recordHistory) =>
@@ -1128,6 +1174,7 @@ export const InspectorPanel: React.FC = () => {
                 {/* 共用站名完整排版控制 */}
                 <LabelEditorControls
                   label={selectedGroup.label}
+                  settings={settings}
                   idPrefix="group"
                   mainNameTitle="共用車站名稱"
                   onPatch={(patch, recordHistory) =>
@@ -1393,6 +1440,7 @@ export const InspectorPanel: React.FC = () => {
                 {/* 單站完整站名排版控制 */}
                 <LabelEditorControls
                   label={selectedStation.label}
+                  settings={settings}
                   idPrefix="station"
                   showMainNameInput={false}
                   onPatch={(patch, recordHistory) =>
@@ -1787,7 +1835,22 @@ export const InspectorPanel: React.FC = () => {
                   </label>
                 </div>
 
-                {/* 線路寬度：1.0 / 0.85 / 0.7 */}
+                {/* 路線副名稱（英文／外語，供圖例雙語顯示） */}
+                <label className="stacked-field">
+                  <span>路線副名稱（英文／外語，供圖例雙語顯示）</span>
+                  <input
+                    id="input-line-subname"
+                    type="text"
+                    className="text-input"
+                    placeholder="例如 Bannan Line（選填）"
+                    value={activeLine.subName ?? ''}
+                    onChange={(e) =>
+                      updateLine(activeLine.id, { subName: e.target.value }, false)
+                    }
+                  />
+                </label>
+
+                {/* 線路寬度：1.0 / 0.85 / 0.7 / 0.5 */}
                 <div className="stacked-field">
                   <span>線路寬度（以 1 格網格為基準）</span>
                   <div className="width-selector-grid">
@@ -2072,6 +2135,61 @@ export const InspectorPanel: React.FC = () => {
               </div>
             </section>
           </>
+        ) : activeTab === 'layout' ? (
+          <>
+            {/* 底圖與圖例分頁（V2B～2E 各模組專屬操作區） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>底圖、立體交叉與版面圖例</span>
+                <span className="tab-count">V2</span>
+              </div>
+              <div className="micro-tip" style={{ marginBottom: 10 }}>
+                此分頁整合第二階段（V2）的地圖環境、立體交叉與版面設定，將依階段陸續啟用：
+              </div>
+              <div className="v2-roadmap-list">
+                <div className="v2-roadmap-item">
+                  <div className="v2-roadmap-head">
+                    <span>無站交會立體交叉（工具 O）</span>
+                    <span className="v2-roadmap-badge">2B</span>
+                  </div>
+                  <div className="v2-roadmap-desc">
+                    自動偵測無車站之路線交叉，支援乾淨斷開縫隙、高架橋翼線與單點點擊上下反轉。
+                  </div>
+                </div>
+                <div className="v2-roadmap-item">
+                  <div className="v2-roadmap-head">
+                    <span>8 方位水域、河流與地理區塊（工具 W）</span>
+                    <span className="v2-roadmap-badge">2C</span>
+                  </div>
+                  <div className="v2-roadmap-desc">
+                    純 8 方位圓角河流帶、閉合海域／綠地／島嶼挖空與底圖鎖定防誤觸開關。
+                  </div>
+                </div>
+                <div className="v2-roadmap-item">
+                  <div className="v2-roadmap-head">
+                    <span>自動圖例、線網標題框與指北針</span>
+                    <span className="v2-roadmap-badge">2D</span>
+                  </div>
+                  <div className="v2-roadmap-desc">
+                    世界座標自由拖曳、四角一鍵貼齊、雙語路線副名與等寬／真實線寬切換。
+                  </div>
+                </div>
+                <div className="v2-roadmap-item">
+                  <div className="v2-roadmap-head">
+                    <span>地理浮水印與自由文字標註（工具 A）</span>
+                    <span className="v2-roadmap-badge">2E</span>
+                  </div>
+                  <div className="v2-roadmap-desc">
+                    河川名與行政區底層浮水印（水域上・路線下）及頂層自由註解，支援 8 方位旋轉。
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div className="stage-note">
+              V2A 基礎升級已就緒：已新增 0.5 細線寬度、路線英文副名稱、4 項車站視覺全域開關（位於「畫布與全局」分頁），並完成跨水域單段覆寫純切段重構。
+            </div>
+          </>
         ) : (
           <>
             {/* 一鍵地圖風格預設集（保留路線結構與顏色，統一畫布、圓角、車站與排版風格） */}
@@ -2109,6 +2227,147 @@ export const InspectorPanel: React.FC = () => {
               </div>
               <div className="micro-tip">
                 切換風格僅統一畫布底色、圓角、車站與站名排版，完整保留你的路線走向與顏色（支援 Ctrl+Z 復原）。
+              </div>
+            </section>
+
+            {/* 全域站名與車站視覺開關（非破壞性覆寫，保留個別車站設定） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>全域站名與視覺開關</span>
+                {(settings.globalLineBadges !== 'follow' ||
+                  settings.globalLabelBold !== 'follow' ||
+                  settings.globalLabelHalo !== 'follow' ||
+                  !settings.showStationNames) && (
+                  <button
+                    type="button"
+                    className="link-reset-btn"
+                    onClick={() =>
+                      updateSettings(
+                        {
+                          showStationNames: true,
+                          globalLineBadges: 'follow',
+                          globalLabelBold: 'follow',
+                          globalLabelHalo: 'follow',
+                        },
+                        true
+                      )
+                    }
+                  >
+                    全部恢復預設
+                  </button>
+                )}
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">顯示站名</span>
+                <button
+                  id="toggle-show-station-names"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showStationNames}
+                  className={`toggle-switch ${
+                    settings.showStationNames ? 'is-on' : ''
+                  }`}
+                  onClick={() =>
+                    updateSettings(
+                      { showStationNames: !settings.showStationNames },
+                      true
+                    )
+                  }
+                />
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">顯示副站名（英文／外語）</span>
+                <button
+                  id="toggle-sub-names"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showSubNames}
+                  className={`toggle-switch ${settings.showSubNames ? 'is-on' : ''}`}
+                  onClick={() =>
+                    updateSettings({ showSubNames: !settings.showSubNames }, true)
+                  }
+                />
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">路線編號徽章</span>
+                <div
+                  className="tri-state-control"
+                  role="group"
+                  aria-label="全域路線編號徽章開關"
+                >
+                  {GLOBAL_TRI_STATE_OPTIONS.map((opt) => (
+                    <button
+                      key={`g-badge-${opt.value}`}
+                      id={`btn-global-badges-${opt.value}`}
+                      type="button"
+                      className={`tri-state-btn ${
+                        settings.globalLineBadges === opt.value ? 'is-active' : ''
+                      } ${opt.value === 'off' ? 'is-off' : ''}`}
+                      onClick={() =>
+                        updateSettings({ globalLineBadges: opt.value }, true)
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">站名粗體</span>
+                <div
+                  className="tri-state-control"
+                  role="group"
+                  aria-label="全域站名粗體開關"
+                >
+                  {GLOBAL_TRI_STATE_OPTIONS.map((opt) => (
+                    <button
+                      key={`g-bold-${opt.value}`}
+                      id={`btn-global-bold-${opt.value}`}
+                      type="button"
+                      className={`tri-state-btn ${
+                        settings.globalLabelBold === opt.value ? 'is-active' : ''
+                      } ${opt.value === 'off' ? 'is-off' : ''}`}
+                      onClick={() =>
+                        updateSettings({ globalLabelBold: opt.value }, true)
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">外描邊 Halo</span>
+                <div
+                  className="tri-state-control"
+                  role="group"
+                  aria-label="全域外描邊 Halo 開關"
+                >
+                  {GLOBAL_TRI_STATE_OPTIONS.map((opt) => (
+                    <button
+                      key={`g-halo-${opt.value}`}
+                      id={`btn-global-halo-${opt.value}`}
+                      type="button"
+                      className={`tri-state-btn ${
+                        settings.globalLabelHalo === opt.value ? 'is-active' : ''
+                      } ${opt.value === 'off' ? 'is-off' : ''}`}
+                      onClick={() =>
+                        updateSettings({ globalLabelHalo: opt.value }, true)
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="micro-tip">
+                選「全開／全關」會即時覆寫全圖且保留各站原有微調，切回「依各站」立即還原。
               </div>
             </section>
 
@@ -2185,20 +2444,6 @@ export const InspectorPanel: React.FC = () => {
                   }
                 />
               </div>
-
-              <div className="field-row">
-                <span className="field-label">顯示副站名（英文／外語）</span>
-                <button
-                  id="toggle-sub-names"
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.showSubNames}
-                  className={`toggle-switch ${settings.showSubNames ? 'is-on' : ''}`}
-                  onClick={() =>
-                    updateSettings({ showSubNames: !settings.showSubNames })
-                  }
-                />
-              </div>
             </section>
 
             {/* 常用快捷鍵速查 */}
@@ -2235,7 +2480,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V1 完整版就緒：涵蓋 8 方位智慧拉線與道岔、8 種車站、雙連／多連合併站、5 種轉乘框、專業站名排版引擎、4 套一鍵風格、自動暫存與 JSON 存讀檔，以及無損 .SVG／1x～4x 高解析 .PNG 匯出。按 ? 可隨時查閱完整指南。
+              RailPainter V2A 就緒：支援 1.0／0.85／0.7／0.5 四種標準線寬、路線英文副名稱、4 項車站視覺全域開關與跨水域純切段局部覆寫。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

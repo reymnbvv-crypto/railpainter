@@ -1,5 +1,6 @@
 import { createDefaultLabel, createStarterLines } from '../data/presets';
 import type {
+  GlobalTriState,
   LabelAnchor,
   LabelAuxIcon,
   LabelOrientation,
@@ -25,7 +26,8 @@ export const AUTOSAVE_STORAGE_KEY = 'railpainter_autosave_v1';
 
 const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB 防呆上限
 
-const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7];
+const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7, 0.5];
+const VALID_GLOBAL_TRI_STATES: GlobalTriState[] = ['follow', 'on', 'off'];
 const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
 const VALID_STATION_STYLES: StationVisualStyle[] = [
   'circle-black',
@@ -121,7 +123,11 @@ export function createBlankProject(): ProjectData {
       showGrid: true,
       gridStyle: 'lines',
       cornerRadius: 0.75,
+      showStationNames: true,
       showSubNames: true,
+      globalLineBadges: 'follow',
+      globalLabelBold: 'follow',
+      globalLabelHalo: 'follow',
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
@@ -184,8 +190,27 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     cornerRadius: isFiniteNumber(rawSettings.cornerRadius)
       ? Math.min(1.4, Math.max(0, rawSettings.cornerRadius))
       : 0.75,
+    showStationNames:
+      typeof rawSettings.showStationNames === 'boolean'
+        ? rawSettings.showStationNames
+        : true,
     showSubNames:
       typeof rawSettings.showSubNames === 'boolean' ? rawSettings.showSubNames : true,
+    globalLineBadges: VALID_GLOBAL_TRI_STATES.includes(
+      rawSettings.globalLineBadges as GlobalTriState
+    )
+      ? (rawSettings.globalLineBadges as GlobalTriState)
+      : 'follow',
+    globalLabelBold: VALID_GLOBAL_TRI_STATES.includes(
+      rawSettings.globalLabelBold as GlobalTriState
+    )
+      ? (rawSettings.globalLabelBold as GlobalTriState)
+      : 'follow',
+    globalLabelHalo: VALID_GLOBAL_TRI_STATES.includes(
+      rawSettings.globalLabelHalo as GlobalTriState
+    )
+      ? (rawSettings.globalLabelHalo as GlobalTriState)
+      : 'follow',
     moveStationsWithLine:
       typeof rawSettings.moveStationsWithLine === 'boolean'
         ? rawSettings.moveStationsWithLine
@@ -204,9 +229,14 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     if (!isPlainObject(item)) continue;
     const id = typeof item.id === 'string' && item.id ? item.id : key;
     if (typeof item.color !== 'string' || !item.color) continue;
+    const subName =
+      typeof item.subName === 'string' && item.subName.trim()
+        ? item.subName
+        : undefined;
     lines[id] = {
       id,
       name: typeof item.name === 'string' && item.name ? item.name : id,
+      ...(subName ? { subName } : {}),
       code: typeof item.code === 'string' ? item.code : '',
       color: item.color,
       secondaryColor:

@@ -1,9 +1,9 @@
 import React, { useMemo } from 'react';
-import type { MapSettings, RailLine, RailPath, SegmentOverride } from '../types/map';
+import type { MapSettings, RailLine, RailPath } from '../types/map';
 import { GRID_UNIT } from '../utils/grid';
 import {
-  buildSegmentLineD,
   compileLinePaths,
+  type CompiledOverrideSegment,
   type CompiledPathGeometry,
 } from '../utils/pathGeometry';
 
@@ -26,72 +26,137 @@ function getStripedMetrics(strokePx: number) {
   return { border, innerWidth };
 }
 
-/** 渲染單一段局部樣式覆寫（例如整條實線其中一段改為興建中虛線或空心線） */
+/** 渲染單一段獨立切段後之局部樣式覆寫（免除底色遮罩，跨水域完全透明無破圖） */
 const SegmentOverrideStroke: React.FC<{
-  path: RailPath;
-  segIndex: number;
+  pathId: string;
+  compiled: CompiledOverrideSegment;
   line: RailLine;
-  override: SegmentOverride;
   backgroundColor: string;
-}> = ({ path, segIndex, line, override, backgroundColor }) => {
-  const d = buildSegmentLineD(path.points, segIndex, Boolean(path.closed));
+  onPathPointerDown?: (
+    pathId: string,
+    lineId: string,
+    e: React.PointerEvent<SVGPathElement>
+  ) => void;
+}> = ({ pathId, compiled, line, backgroundColor, onPathPointerDown }) => {
+  const { d, override, freeStartPt, freeEndPt } = compiled;
   if (!d) return null;
 
   const style = override.style ?? line.style;
   const widthScale = override.width ?? line.width;
   const color = override.color ?? line.color;
   const secondaryColor = override.secondaryColor ?? line.secondaryColor;
-  const baseStrokePx = line.width * GRID_UNIT;
   const strokePx = widthScale * GRID_UNIT;
-  const maskPx = Math.max(baseStrokePx, strokePx) + 2;
+  const haloPx = strokePx + Math.max(7, strokePx * 0.34);
+
+  const handlePointerDown = onPathPointerDown
+    ? (e: React.PointerEvent<SVGPathElement>) =>
+        onPathPointerDown(pathId, line.id, e)
+    : undefined;
+
+  const renderEndCaps = (radius: number, fill: string) => (
+    <>
+      {freeStartPt && (
+        <circle
+          cx={freeStartPt.x}
+          cy={freeStartPt.y}
+          r={radius}
+          fill={fill}
+          pointerEvents="none"
+        />
+      )}
+      {freeEndPt && (
+        <circle
+          cx={freeEndPt.x}
+          cy={freeEndPt.y}
+          r={radius}
+          fill={fill}
+          pointerEvents="none"
+        />
+      )}
+    </>
+  );
 
   return (
-    <g pointerEvents="none">
-      {/* 先以畫布底色遮蓋原本底層線段，使變細或虛線覆寫能完整透出 */}
-      <path
-        d={d}
-        fill="none"
-        stroke={backgroundColor}
-        strokeWidth={maskPx}
-        strokeLinecap="butt"
-      />
+    <g>
+      {line.bridgeHalo && (
+        <path
+          d={d}
+          fill="none"
+          stroke={backgroundColor}
+          strokeWidth={haloPx}
+          strokeLinejoin="round"
+          strokeLinecap="butt"
+          pointerEvents="none"
+        />
+      )}
       {style === 'solid' && (
-        <path
-          d={d}
-          fill="none"
-          stroke={color}
-          strokeWidth={strokePx}
-          strokeLinecap="butt"
-        />
-      )}
-      {style === 'dashed' && (
-        <path
-          d={d}
-          fill="none"
-          stroke={color}
-          strokeWidth={strokePx}
-          strokeLinecap="butt"
-          strokeDasharray={`${Math.max(10, line.stripeLength * GRID_UNIT * 0.65)} ${Math.max(7, line.stripeLength * GRID_UNIT * 0.42)}`}
-        />
-      )}
-      {style === 'hollow' && (
         <>
           <path
             d={d}
             fill="none"
             stroke={color}
             strokeWidth={strokePx}
+            strokeLinejoin="round"
             strokeLinecap="butt"
+            style={handlePointerDown ? { cursor: 'pointer' } : undefined}
+            onPointerDown={handlePointerDown}
+          />
+          {renderEndCaps(strokePx / 2, color)}
+        </>
+      )}
+      {style === 'dashed' && (
+        <>
+          <path
+            data-export-exclude="true"
+            d={d}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={Math.max(12, strokePx)}
+            strokeLinejoin="round"
+            strokeLinecap="butt"
+            style={handlePointerDown ? { cursor: 'pointer' } : undefined}
+            onPointerDown={handlePointerDown}
           />
           <path
             d={d}
             fill="none"
-            stroke="#FFFFFF"
-            strokeWidth={Math.max(4, strokePx * 0.54)}
+            stroke={color}
+            strokeWidth={strokePx}
+            strokeLinejoin="round"
             strokeLinecap="butt"
+            strokeDasharray={`${Math.max(10, line.stripeLength * GRID_UNIT * 0.65)} ${Math.max(7, line.stripeLength * GRID_UNIT * 0.42)}`}
+            pointerEvents="none"
           />
         </>
       )}
+      {style === 'hollow' && (() => {
+        const innerPx = Math.max(4, strokePx * 0.54);
+        return (
+          <>
+            <path
+              d={d}
+              fill="none"
+              stroke={color}
+              strokeWidth={strokePx}
+              strokeLinejoin="round"
+              strokeLinecap="butt"
+              style={handlePointerDown ? { cursor: 'pointer' } : undefined}
+              onPointerDown={handlePointerDown}
+            />
+            {renderEndCaps(strokePx / 2, color)}
+            <path
+              d={d}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={innerPx}
+              strokeLinejoin="round"
+              strokeLinecap="butt"
+              pointerEvents="none"
+            />
+            {renderEndCaps(innerPx / 2, '#FFFFFF')}
+          </>
+        );
+      })()}
       {style === 'striped' && (() => {
         const { innerWidth } = getStripedMetrics(strokePx);
         const segPx = Math.max(12, line.stripeLength * GRID_UNIT);
@@ -102,22 +167,29 @@ const SegmentOverrideStroke: React.FC<{
               fill="none"
               stroke={line.outlineColor}
               strokeWidth={strokePx}
+              strokeLinejoin="round"
               strokeLinecap="butt"
+              style={handlePointerDown ? { cursor: 'pointer' } : undefined}
+              onPointerDown={handlePointerDown}
             />
             <path
               d={d}
               fill="none"
               stroke={secondaryColor}
               strokeWidth={innerWidth}
+              strokeLinejoin="round"
               strokeLinecap="butt"
+              pointerEvents="none"
             />
             <path
               d={d}
               fill="none"
               stroke={color}
               strokeWidth={innerWidth}
+              strokeLinejoin="round"
               strokeLinecap="butt"
               strokeDasharray={`${segPx} ${segPx}`}
+              pointerEvents="none"
             />
           </>
         );
@@ -129,7 +201,6 @@ const SegmentOverrideStroke: React.FC<{
 /** 渲染單條路線（同路線全路徑採分層合繪，確保空心雙線／雙色鐵路於道岔交會口無縫連通） */
 const SingleLineGroup: React.FC<{
   line: RailLine;
-  linePaths: RailPath[];
   compiledList: CompiledPathGeometry[];
   backgroundColor: string;
   selectedPathIds: Set<string>;
@@ -140,7 +211,6 @@ const SingleLineGroup: React.FC<{
   ) => void;
 }> = ({
   line,
-  linePaths,
   compiledList,
   backgroundColor,
   selectedPathIds,
@@ -214,32 +284,28 @@ const SingleLineGroup: React.FC<{
     });
 
   const renderOverrides = () =>
-    linePaths.map((p) => {
-      if (!p.segmentOverrides) return null;
-      return Object.entries(p.segmentOverrides).map(([idxStr, ov]) => {
-        if (!ov) return null;
-        return (
-          <SegmentOverrideStroke
-            key={`ov-${p.id}-${idxStr}`}
-            path={p}
-            segIndex={Number(idxStr)}
-            line={line}
-            override={ov}
-            backgroundColor={backgroundColor}
-          />
-        );
-      });
-    });
+    compiledList.map((geo) =>
+      geo.overriddenSegments.map((seg) => (
+        <SegmentOverrideStroke
+          key={`ov-${geo.pathId}-${seg.segIndex}`}
+          pathId={geo.pathId}
+          compiled={seg}
+          line={line}
+          backgroundColor={backgroundColor}
+          onPathPointerDown={onPathPointerDown}
+        />
+      ))
+    );
 
   const renderSelectionOutline = () =>
     selectedPathIds.size > 0
       ? compiledList
-          .filter((g) => selectedPathIds.has(g.pathId))
+          .filter((g) => selectedPathIds.has(g.pathId) && g.fullD)
           .map((g) => (
             <path
               key={`sel-${g.pathId}`}
               data-export-exclude="true"
-              d={g.mainD}
+              d={g.fullD}
               fill="none"
               stroke="#0E62C6"
               strokeWidth={2.2}
@@ -403,18 +469,17 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
         linePaths.length > 0
           ? compileLinePaths(linePaths, settings.cornerRadius)
           : [];
-      return { line, linePaths, compiledList };
+      return { line, compiledList };
     });
   }, [lines, paths, settings.cornerRadius]);
 
   return (
     <g id="layer-lines">
-      {renderedGroups.map(({ line, linePaths, compiledList }) =>
+      {renderedGroups.map(({ line, compiledList }) =>
         compiledList.length > 0 ? (
           <SingleLineGroup
             key={line.id}
             line={line}
-            linePaths={linePaths}
             compiledList={compiledList}
             backgroundColor={settings.backgroundColor}
             selectedPathIds={selectedSet}
