@@ -625,5 +625,6 @@ export function createInitialProject(): ProjectData {
     crossingOverrides: {},
     backdropShapes: {},
     mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
+    textAnnotations: {},
   };
 }

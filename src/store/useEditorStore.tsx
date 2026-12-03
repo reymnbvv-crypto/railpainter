@@ -47,11 +47,15 @@ import type {
   StationGroup,
   StationLabel,
   StationVisualStyle,
+  TextAnnotation,
+  TextAnnotationLayer,
+  TextAnnotationPresetId,
   TitleBlockConfig,
   TransferFrame,
   TransferFrameType,
   Viewport,
 } from '../types/map';
+import { getTextAnnotationPreset } from '../utils/annotationGeometry';
 import {
   applyDeleteBackdropVertex,
   finalizeBackdropPoints,
@@ -98,6 +102,7 @@ const EMPTY_SELECTION: SelectionState = {
   crossingKey: null,
   backdropIds: [],
   widgetKey: null,
+  annotationIds: [],
 };
 
 function pruneCrossingOverridesByPaths(
@@ -127,6 +132,12 @@ interface EditorState {
   defaultBackdropKind: BackdropShapeKind;
   /** 水域／地理底圖工具目前選用之風格色票預設 */
   defaultBackdropPreset: BackdropPresetId;
+  /** 地理浮水印與文字標註工具 (A) 目前選用之樣式預設 */
+  defaultAnnotationPreset: TextAnnotationPresetId;
+  /** 地理浮水印與文字標註工具 (A) 目前目標圖層（bg 底層浮水印 / fg 頂層註解） */
+  defaultAnnotationLayer: TextAnnotationLayer;
+  /** 地理浮水印與文字標註工具 (A) 目前預置旋轉角度（度） */
+  defaultAnnotationRotation: number;
   /** 工具列選擇的吸附步進（1.0 整格 或 0.5 半格） */
   snapStep: GridSnapStep;
   /** 是否正按住 Alt 鍵（暫時反向切換整格／半格） */
@@ -168,6 +179,9 @@ type EditorAction =
   | { type: 'SET_DEFAULT_TRANSFER_FRAME_TYPE'; frameType: TransferFrameType }
   | { type: 'SET_DEFAULT_BACKDROP_KIND'; kind: BackdropShapeKind }
   | { type: 'SET_DEFAULT_BACKDROP_PRESET'; preset: BackdropPresetId }
+  | { type: 'SET_DEFAULT_ANNOTATION_PRESET'; preset: TextAnnotationPresetId }
+  | { type: 'SET_DEFAULT_ANNOTATION_LAYER'; layer: TextAnnotationLayer }
+  | { type: 'SET_DEFAULT_ANNOTATION_ROTATION'; rotation: number }
   | { type: 'SET_SNAP_STEP'; step: GridSnapStep }
   | { type: 'SET_ALT_PRESSED'; pressed: boolean }
   | { type: 'SET_SPACE_PRESSED'; pressed: boolean }
@@ -194,6 +208,9 @@ function createInitialState(): EditorState {
     defaultTransferFrameType: 'box-dashed',
     defaultBackdropKind: 'river',
     defaultBackdropPreset: 'water-light',
+    defaultAnnotationPreset: 'river-label',
+    defaultAnnotationLayer: 'bg',
+    defaultAnnotationRotation: 0,
     snapStep: 1,
     altPressed: false,
     spacePressed: false,
@@ -540,6 +557,21 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       };
     }
 
+    case 'SET_DEFAULT_ANNOTATION_PRESET': {
+      const spec = getTextAnnotationPreset(action.preset);
+      return {
+        ...state,
+        defaultAnnotationPreset: action.preset,
+        defaultAnnotationLayer: spec.defaultLayer,
+      };
+    }
+
+    case 'SET_DEFAULT_ANNOTATION_LAYER':
+      return { ...state, defaultAnnotationLayer: action.layer };
+
+    case 'SET_DEFAULT_ANNOTATION_ROTATION':
+      return { ...state, defaultAnnotationRotation: action.rotation };
+
     case 'SET_SNAP_STEP':
       return { ...state, snapStep: action.step };
 
@@ -741,6 +773,22 @@ export interface EditorContextValue {
   toggleWidgetVisible: (widgetKey: MapWidgetKey) => void;
   snapWidgetToCorner: (widgetKey: MapWidgetKey, corner: MapCornerSlot) => void;
   hideWidget: (widgetKey: MapWidgetKey) => void;
+  /** 地理浮水印與自由文字標註（工具 A）預設與 CRUD */
+  setDefaultAnnotationPreset: (preset: TextAnnotationPresetId) => void;
+  setDefaultAnnotationLayer: (layer: TextAnnotationLayer) => void;
+  setDefaultAnnotationRotation: (rotation: number) => void;
+  placeTextAnnotation: (point: GridPoint) => void;
+  updateTextAnnotation: (
+    annotationId: string,
+    patch: Partial<TextAnnotation>,
+    recordHistory?: boolean
+  ) => void;
+  applyAnnotationPreset: (
+    annotationId: string,
+    preset: TextAnnotationPresetId
+  ) => void;
+  duplicateTextAnnotation: (annotationId: string) => void;
+  deleteTextAnnotation: (annotationId: string) => void;
   /** 一鍵套用地圖風格預設集 */
   applyThemePreset: (preset: MapThemePreset) => void;
   /** 載入外部驗證後的專案資料（支援 Ctrl+Z 復原） */
@@ -2015,6 +2063,175 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const setDefaultAnnotationPreset = useCallback(
+    (preset: TextAnnotationPresetId) => {
+      dispatch({ type: 'SET_DEFAULT_ANNOTATION_PRESET', preset });
+    },
+    []
+  );
+
+  const setDefaultAnnotationLayer = useCallback(
+    (layer: TextAnnotationLayer) => {
+      dispatch({ type: 'SET_DEFAULT_ANNOTATION_LAYER', layer });
+    },
+    []
+  );
+
+  const setDefaultAnnotationRotation = useCallback((rotation: number) => {
+    dispatch({ type: 'SET_DEFAULT_ANNOTATION_ROTATION', rotation });
+  }, []);
+
+  const placeTextAnnotation = useCallback(
+    (point: GridPoint) => {
+      const spec = getTextAnnotationPreset(state.defaultAnnotationPreset);
+      const newId = createId('txt');
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        nextSelection: {
+          ...EMPTY_SELECTION,
+          annotationIds: [newId],
+        },
+        updater: (prev) => {
+          const nextItem: TextAnnotation = {
+            id: newId,
+            text: spec.defaultText,
+            subText: spec.defaultSubText,
+            x: point.x,
+            y: point.y,
+            layer: state.defaultAnnotationLayer,
+            rotation: state.defaultAnnotationRotation,
+            fontSize: spec.fontSize,
+            letterSpacing: spec.letterSpacing,
+            color: spec.color,
+            opacity: spec.opacity,
+            bold: spec.bold,
+            italic: spec.italic,
+            align: spec.align,
+            haloEnabled: spec.haloEnabled,
+            pillEnabled: spec.pillEnabled,
+            pillColor: spec.pillColor,
+            visible: true,
+          };
+          return {
+            ...prev,
+            textAnnotations: {
+              ...prev.textAnnotations,
+              [newId]: nextItem,
+            },
+          };
+        },
+      });
+    },
+    [
+      state.defaultAnnotationPreset,
+      state.defaultAnnotationLayer,
+      state.defaultAnnotationRotation,
+    ]
+  );
+
+  const updateTextAnnotation = useCallback(
+    (
+      annotationId: string,
+      patch: Partial<TextAnnotation>,
+      recordHistory = true
+    ) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.textAnnotations[annotationId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          textAnnotations: {
+            ...prev.textAnnotations,
+            [annotationId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const applyAnnotationPreset = useCallback(
+    (annotationId: string, preset: TextAnnotationPresetId) => {
+      const spec = getTextAnnotationPreset(preset);
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const target = prev.textAnnotations[annotationId];
+          if (!target) return prev;
+          return {
+            ...prev,
+            textAnnotations: {
+              ...prev.textAnnotations,
+              [annotationId]: {
+                ...target,
+                layer: spec.defaultLayer,
+                fontSize: spec.fontSize,
+                letterSpacing: spec.letterSpacing,
+                color: spec.color,
+                opacity: spec.opacity,
+                bold: spec.bold,
+                italic: spec.italic,
+                align: spec.align,
+                haloEnabled: spec.haloEnabled,
+                pillEnabled: spec.pillEnabled,
+                pillColor: spec.pillColor,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const duplicateTextAnnotation = useCallback((annotationId: string) => {
+    const newId = createId('txt');
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: {
+        ...EMPTY_SELECTION,
+        annotationIds: [newId],
+      },
+      updater: (prev) => {
+        const src = prev.textAnnotations[annotationId];
+        if (!src) return prev;
+        return {
+          ...prev,
+          textAnnotations: {
+            ...prev.textAnnotations,
+            [newId]: {
+              ...src,
+              id: newId,
+              x: src.x + 1,
+              y: src.y + 1,
+            },
+          },
+        };
+      },
+    });
+  }, []);
+
+  const deleteTextAnnotation = useCallback((annotationId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => {
+        if (!prev.textAnnotations[annotationId]) return prev;
+        const next = { ...prev.textAnnotations };
+        delete next[annotationId];
+        return {
+          ...prev,
+          textAnnotations: next,
+        };
+      },
+    });
+  }, []);
+
   const applyThemePreset = useCallback((preset: MapThemePreset) => {
     dispatch({ type: 'APPLY_THEME_PRESET', preset });
   }, []);
@@ -2041,6 +2258,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         transferFrames: createShowcaseTransferFrames(),
         crossingOverrides: {},
         backdropShapes: {},
+        textAnnotations: {},
       }),
     });
   }, []);
@@ -2057,6 +2275,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         transferFrames: {},
         crossingOverrides: {},
         backdropShapes: {},
+        textAnnotations: {},
       }),
     });
   }, []);
@@ -2178,6 +2397,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleWidgetVisible,
       snapWidgetToCorner,
       hideWidget,
+      setDefaultAnnotationPreset,
+      setDefaultAnnotationLayer,
+      setDefaultAnnotationRotation,
+      placeTextAnnotation,
+      updateTextAnnotation,
+      applyAnnotationPreset,
+      duplicateTextAnnotation,
+      deleteTextAnnotation,
       applyThemePreset,
       importProject,
       newBlankProject,
@@ -2259,6 +2486,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleWidgetVisible,
       snapWidgetToCorner,
       hideWidget,
+      setDefaultAnnotationPreset,
+      setDefaultAnnotationLayer,
+      setDefaultAnnotationRotation,
+      placeTextAnnotation,
+      updateTextAnnotation,
+      applyAnnotationPreset,
+      duplicateTextAnnotation,
+      deleteTextAnnotation,
       applyThemePreset,
       importProject,
       newBlankProject,

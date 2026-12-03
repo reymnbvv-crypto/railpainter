@@ -1,4 +1,5 @@
 import type { ProjectData } from '../types/map';
+import { computeAnnotationLocalBox } from './annotationGeometry';
 import { GRID_UNIT } from './grid';
 import { sanitizeFilename } from './projectStorage';
 import {
@@ -13,12 +14,14 @@ const XLINK_NS = 'http://www.w3.org/1999/xlink';
 /** 正式匯出之內容圖層順序（嚴格排除原點標記與編輯互動覆蓋層） */
 export const EXPORT_LAYER_IDS = [
   'layer-backdrop',
+  'layer-annotations-bg',
   'layer-transfer-bg',
   'layer-lines',
   'layer-transfer-connectors',
   'layer-stations',
   'layer-transfer-fg',
   'layer-labels',
+  'layer-annotations-fg',
   'layer-widgets',
 ] as const;
 
@@ -101,7 +104,9 @@ export function computeExportContentBounds(
             ? Math.ceil(maxRiverHalfStrokePx + 2)
             : layerId === 'layer-lines'
               ? Math.ceil(GRID_UNIT * 0.72)
-              : layerId === 'layer-labels'
+              : layerId === 'layer-labels' ||
+                  layerId === 'layer-annotations-bg' ||
+                  layerId === 'layer-annotations-fg'
                 ? 8
                 : layerId === 'layer-widgets'
                   ? 6
@@ -154,6 +159,18 @@ export function computeExportContentBounds(
       minY = Math.min(minY, wy - GRID_UNIT * 1.5);
       maxX = Math.max(maxX, wx + GRID_UNIT * 2);
       maxY = Math.max(maxY, wy + GRID_UNIT * 1.5);
+      hasAny = true;
+    }
+    for (const ann of Object.values(project.textAnnotations ?? {})) {
+      if (!ann.visible) continue;
+      const box = computeAnnotationLocalBox(ann);
+      const r = Math.hypot(box.width, box.height) / 2 + 6;
+      const wx = ann.x * GRID_UNIT;
+      const wy = ann.y * GRID_UNIT;
+      minX = Math.min(minX, wx - r);
+      minY = Math.min(minY, wy - r);
+      maxX = Math.max(maxX, wx + r);
+      maxY = Math.max(maxY, wy + r);
       hasAny = true;
     }
     const widgets = project.mapWidgets;

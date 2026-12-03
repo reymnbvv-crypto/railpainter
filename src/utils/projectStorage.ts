@@ -26,6 +26,8 @@ import type {
   StationLabel,
   StationRole,
   StationVisualStyle,
+  TextAnnotation,
+  TextAnnotationAlign,
   TransferFrame,
   TransferFrameType,
 } from '../types/map';
@@ -92,6 +94,7 @@ const VALID_NORTH_ARROW_STYLES: NorthArrowStyle[] = [
   'minimal',
   'compass',
 ];
+const VALID_ANNOTATION_ALIGNS: TextAnnotationAlign[] = ['left', 'center', 'right'];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -174,6 +177,7 @@ export function createBlankProject(): ProjectData {
     crossingOverrides: {},
     backdropShapes: {},
     mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
+    textAnnotations: {},
   };
 }
 
@@ -726,6 +730,65 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     },
   };
 
+  // 正規化地理浮水印與自由文字標註（向下相容 V1／V2A～2D 專案）
+  const textAnnotations: Record<string, TextAnnotation> = {};
+  if (isPlainObject(raw.textAnnotations)) {
+    for (const [key, item] of Object.entries(raw.textAnnotations)) {
+      if (!isPlainObject(item)) continue;
+      if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : key;
+      const layer = item.layer === 'bg' ? 'bg' : 'fg';
+      const align = VALID_ANNOTATION_ALIGNS.includes(
+        item.align as TextAnnotationAlign
+      )
+        ? (item.align as TextAnnotationAlign)
+        : 'center';
+
+      textAnnotations[id] = {
+        id,
+        text: typeof item.text === 'string' ? item.text : '文字標註',
+        subText: typeof item.subText === 'string' ? item.subText : '',
+        x: item.x,
+        y: item.y,
+        layer,
+        rotation: isFiniteNumber(item.rotation)
+          ? Math.min(180, Math.max(-180, item.rotation))
+          : 0,
+        fontSize: isFiniteNumber(item.fontSize)
+          ? Math.min(48, Math.max(10, item.fontSize))
+          : 15,
+        letterSpacing: isFiniteNumber(item.letterSpacing)
+          ? Math.min(18, Math.max(0, item.letterSpacing))
+          : 1,
+        color:
+          typeof item.color === 'string' && item.color
+            ? item.color
+            : layer === 'bg'
+              ? '#2B6CB0'
+              : '#1E293B',
+        opacity: isFiniteNumber(item.opacity)
+          ? Math.min(1, Math.max(0.15, item.opacity))
+          : layer === 'bg'
+            ? 0.72
+            : 0.96,
+        bold: typeof item.bold === 'boolean' ? item.bold : true,
+        italic: typeof item.italic === 'boolean' ? item.italic : false,
+        align,
+        haloEnabled:
+          typeof item.haloEnabled === 'boolean'
+            ? item.haloEnabled
+            : layer === 'fg',
+        pillEnabled:
+          typeof item.pillEnabled === 'boolean' ? item.pillEnabled : false,
+        pillColor:
+          typeof item.pillColor === 'string' && item.pillColor
+            ? item.pillColor
+            : '#0F172A',
+        visible: typeof item.visible === 'boolean' ? item.visible : true,
+      };
+    }
+  }
+
   return {
     ok: true,
     project: {
@@ -739,6 +802,7 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       crossingOverrides,
       backdropShapes,
       mapWidgets,
+      textAnnotations,
     },
   };
 }

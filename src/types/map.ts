@@ -337,6 +337,51 @@ export interface MapWidgetsConfig {
   northArrow: NorthArrowConfig;
 }
 
+/** 自由文字標註圖層：bg 水域之上・路線之下（地理浮水印）／fg 路線與車站之上（頂層自由註解） */
+export type TextAnnotationLayer = 'bg' | 'fg';
+
+/** 自由文字對齊方式 */
+export type TextAnnotationAlign = 'left' | 'center' | 'right';
+
+/** 自由文字內建預設樣式鍵 */
+export type TextAnnotationPresetId =
+  | 'river-label'
+  | 'district-watermark'
+  | 'landmark-note'
+  | 'callout-badge';
+
+/** 地理浮水印與自由文字標註元素（工具 A） */
+export interface TextAnnotation {
+  id: string;
+  /** 主文字（支援 \n 多行換行） */
+  text: string;
+  /** 選填副文字（英文／羅馬拼音） */
+  subText: string;
+  /** 世界網格錨點座標 */
+  x: number;
+  y: number;
+  /** 所在圖層（bg 底層地理浮水印 / fg 頂層自由註解） */
+  layer: TextAnnotationLayer;
+  /** 旋轉角度（度，-180 ~ 180，常用 8 方位 0° / ±45° / ±90° 貼合河道） */
+  rotation: number;
+  /** 主字級（px，10 ~ 48） */
+  fontSize: number;
+  /** 字距（px，0 ~ 18） */
+  letterSpacing: number;
+  color: string;
+  /** 不透明度（0.15 ~ 1.0） */
+  opacity: number;
+  bold: boolean;
+  italic: boolean;
+  align: TextAnnotationAlign;
+  /** 文字外描邊 Halo（跨路線時保持清晰可讀） */
+  haloEnabled: boolean;
+  /** 膠囊底框（適合興建中／票價區／重要轉乘提示） */
+  pillEnabled: boolean;
+  pillColor: string;
+  visible: boolean;
+}
+
 /** 完整可序列化之 RailPainter 專案資料 */
 export interface ProjectData {
   version: number;
@@ -352,6 +397,8 @@ export interface ProjectData {
   backdropShapes: Record<string, BackdropShape>;
   /** 可開關之世界座標圖例、線網標題框與指北針設定 */
   mapWidgets: MapWidgetsConfig;
+  /** 地理浮水印與自由文字標註集合 */
+  textAnnotations: Record<string, TextAnnotation>;
 }
 
 /** 編輯器主要工具 */
@@ -364,7 +411,8 @@ export type EditorTool =
   | 'merge'
   | 'transfer-frame'
   | 'crossing'
-  | 'backdrop';
+  | 'backdrop'
+  | 'annotation';
 
 /** 畫布視角變換（以螢幕像素位移＋縮放倍率描述） */
 export interface Viewport {
@@ -390,4 +438,6 @@ export interface SelectionState {
   backdropIds?: string[];
   /** 目前選取之世界座標版面元件鍵（圖例／標題框／指北針） */
   widgetKey?: MapWidgetKey | null;
+  /** 目前選取之地理浮水印／自由文字標註 ID */
+  annotationIds?: string[];
 }
