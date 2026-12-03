@@ -1,5 +1,7 @@
 import { createDefaultLabel, createStarterLines } from '../data/presets';
 import type {
+  BackdropShape,
+  BackdropShapeKind,
   CrossingOverride,
   CrossingVisualStyle,
   GlobalTriState,
@@ -134,6 +136,7 @@ export function createBlankProject(): ProjectData {
       showCrossings: true,
       defaultCrossingStyle: 'gap',
       crossingGap: 0.18,
+      lockBackdrop: false,
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
@@ -143,6 +146,7 @@ export function createBlankProject(): ProjectData {
     stationGroups: {},
     transferFrames: {},
     crossingOverrides: {},
+    backdropShapes: {},
   };
 }
 
@@ -227,6 +231,10 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     crossingGap: isFiniteNumber(rawSettings.crossingGap)
       ? Math.min(0.45, Math.max(0.08, rawSettings.crossingGap))
       : 0.18,
+    lockBackdrop:
+      typeof rawSettings.lockBackdrop === 'boolean'
+        ? rawSettings.lockBackdrop
+        : false,
     moveStationsWithLine:
       typeof rawSettings.moveStationsWithLine === 'boolean'
         ? rawSettings.moveStationsWithLine
@@ -516,6 +524,66 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     }
   }
 
+  // 正規化 8 方位水域、河流與地理區塊底圖（相容舊版無此欄位）
+  const backdropShapes: Record<string, BackdropShape> = {};
+  if (isPlainObject(raw.backdropShapes)) {
+    let fallbackZ = 10;
+    for (const [k, item] of Object.entries(raw.backdropShapes)) {
+      if (!isPlainObject(item)) continue;
+      const id = typeof item.id === 'string' && item.id ? item.id : k;
+      const kind: BackdropShapeKind =
+        item.kind === 'polygon' ? 'polygon' : 'river';
+      if (!Array.isArray(item.points)) continue;
+      const points = item.points
+        .filter(
+          (pt): pt is { x: number; y: number } =>
+            isPlainObject(pt) && isFiniteNumber(pt.x) && isFiniteNumber(pt.y)
+        )
+        .map((pt) => ({ x: pt.x, y: pt.y }));
+      if (points.length < (kind === 'polygon' ? 3 : 2)) continue;
+
+      backdropShapes[id] = {
+        id,
+        name:
+          typeof item.name === 'string' && item.name.trim()
+            ? item.name
+            : kind === 'river'
+              ? '河川水域'
+              : '水域區塊',
+        kind,
+        points,
+        fillColor:
+          typeof item.fillColor === 'string' && item.fillColor
+            ? item.fillColor
+            : '#CFE8F7',
+        followCanvasBg:
+          typeof item.followCanvasBg === 'boolean' ? item.followCanvasBg : false,
+        opacity: isFiniteNumber(item.opacity)
+          ? Math.min(1, Math.max(0.15, item.opacity))
+          : 0.92,
+        width: isFiniteNumber(item.width)
+          ? Math.min(8, Math.max(0.5, item.width))
+          : 2,
+        lineCap: item.lineCap === 'round' ? 'round' : 'butt',
+        cornerRadius: isFiniteNumber(item.cornerRadius)
+          ? Math.min(4, Math.max(0, item.cornerRadius))
+          : 1.6,
+        borderEnabled:
+          typeof item.borderEnabled === 'boolean' ? item.borderEnabled : true,
+        borderColor:
+          typeof item.borderColor === 'string' && item.borderColor
+            ? item.borderColor
+            : '#93C5E8',
+        borderWidth: isFiniteNumber(item.borderWidth)
+          ? Math.min(6, Math.max(0.5, item.borderWidth))
+          : 1.5,
+        zIndex: isFiniteNumber(item.zIndex) ? item.zIndex : fallbackZ,
+        visible: typeof item.visible === 'boolean' ? item.visible : true,
+      };
+      fallbackZ += 10;
+    }
+  }
+
   return {
     ok: true,
     project: {
@@ -527,6 +595,7 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       stationGroups,
       transferFrames,
       crossingOverrides,
+      backdropShapes,
     },
   };
 }

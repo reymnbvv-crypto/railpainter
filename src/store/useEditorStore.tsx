@@ -25,6 +25,9 @@ import {
   saveAutosavedProject,
 } from '../utils/projectStorage';
 import type {
+  BackdropPresetId,
+  BackdropShape,
+  BackdropShapeKind,
   CrossingOverride,
   EditorTool,
   GridPoint,
@@ -44,6 +47,11 @@ import type {
   TransferFrameType,
   Viewport,
 } from '../types/map';
+import {
+  applyDeleteBackdropVertex,
+  finalizeBackdropPoints,
+  getBackdropPreset,
+} from '../utils/backdropGeometry';
 import { computeCycledCrossingOrder } from '../utils/crossingGeometry';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
 import {
@@ -82,6 +90,7 @@ const EMPTY_SELECTION: SelectionState = {
   groupIds: [],
   transferFrameIds: [],
   crossingKey: null,
+  backdropIds: [],
 };
 
 function pruneCrossingOverridesByPaths(
@@ -107,6 +116,10 @@ interface EditorState {
   defaultStationStyle: StationVisualStyle;
   /** 轉乘框工具目前選用之預設樣式 */
   defaultTransferFrameType: TransferFrameType;
+  /** 水域／地理底圖工具目前選用之幾何形態（河流帶／封閉多邊形） */
+  defaultBackdropKind: BackdropShapeKind;
+  /** 水域／地理底圖工具目前選用之風格色票預設 */
+  defaultBackdropPreset: BackdropPresetId;
   /** 工具列選擇的吸附步進（1.0 整格 或 0.5 半格） */
   snapStep: GridSnapStep;
   /** 是否正按住 Alt 鍵（暫時反向切換整格／半格） */
@@ -146,6 +159,8 @@ type EditorAction =
   | { type: 'SET_ACTIVE_LINE'; lineId: string }
   | { type: 'SET_DEFAULT_STATION_STYLE'; style: StationVisualStyle }
   | { type: 'SET_DEFAULT_TRANSFER_FRAME_TYPE'; frameType: TransferFrameType }
+  | { type: 'SET_DEFAULT_BACKDROP_KIND'; kind: BackdropShapeKind }
+  | { type: 'SET_DEFAULT_BACKDROP_PRESET'; preset: BackdropPresetId }
   | { type: 'SET_SNAP_STEP'; step: GridSnapStep }
   | { type: 'SET_ALT_PRESSED'; pressed: boolean }
   | { type: 'SET_SPACE_PRESSED'; pressed: boolean }
@@ -170,6 +185,8 @@ function createInitialState(): EditorState {
     activeLineId: firstLineId,
     defaultStationStyle: themeSpec?.defaultStationStyle ?? 'circle-line',
     defaultTransferFrameType: 'box-dashed',
+    defaultBackdropKind: 'river',
+    defaultBackdropPreset: 'water-light',
     snapStep: 1,
     altPressed: false,
     spacePressed: false,
@@ -504,6 +521,18 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
     case 'SET_DEFAULT_TRANSFER_FRAME_TYPE':
       return { ...state, defaultTransferFrameType: action.frameType };
 
+    case 'SET_DEFAULT_BACKDROP_KIND':
+      return { ...state, defaultBackdropKind: action.kind };
+
+    case 'SET_DEFAULT_BACKDROP_PRESET': {
+      const spec = getBackdropPreset(action.preset);
+      return {
+        ...state,
+        defaultBackdropPreset: action.preset,
+        defaultBackdropKind: spec.defaultKind,
+      };
+    }
+
     case 'SET_SNAP_STEP':
       return { ...state, snapStep: action.step };
 
@@ -667,6 +696,28 @@ export interface EditorContextValue {
   resetCrossingOverride: (crossingKey: string) => void;
   /** 立體交叉：重設全圖所有自訂交會覆寫 */
   resetAllCrossingOverrides: () => void;
+  /** 水域／地理底圖：設定預設繪製形態（河流帶／封閉多邊形）與色票預設 */
+  setDefaultBackdropKind: (kind: BackdropShapeKind) => void;
+  setDefaultBackdropPreset: (preset: BackdropPresetId) => void;
+  /** 水域／地理底圖：提交 8 方位繪製完成之河流或封閉區域 */
+  commitBackdropShape: (
+    rawPoints: GridPoint[],
+    kind: BackdropShapeKind,
+    flipBend: boolean
+  ) => void;
+  updateBackdropShape: (
+    shapeId: string,
+    patch: Partial<BackdropShape>,
+    recordHistory?: boolean
+  ) => void;
+  applyBackdropPresetToShape: (
+    shapeId: string,
+    preset: BackdropPresetId
+  ) => void;
+  duplicateBackdropShape: (shapeId: string) => void;
+  deleteBackdropShape: (shapeId: string) => void;
+  moveBackdropOrder: (shapeId: string, direction: 'up' | 'down') => void;
+  deleteBackdropVertex: (shapeId: string, vertexIndex: number) => void;
   /** 一鍵套用地圖風格預設集 */
   applyThemePreset: (preset: MapThemePreset) => void;
   /** 載入外部驗證後的專案資料（支援 Ctrl+Z 復原） */
@@ -1603,6 +1654,203 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const setDefaultBackdropKind = useCallback((kind: BackdropShapeKind) => {
+    dispatch({ type: 'SET_DEFAULT_BACKDROP_KIND', kind });
+  }, []);
+
+  const setDefaultBackdropPreset = useCallback((preset: BackdropPresetId) => {
+    dispatch({ type: 'SET_DEFAULT_BACKDROP_PRESET', preset });
+  }, []);
+
+  const commitBackdropShape = useCallback(
+    (rawPoints: GridPoint[], kind: BackdropShapeKind, flipBend: boolean) => {
+      const points = finalizeBackdropPoints(rawPoints, kind, flipBend);
+      if (points.length < (kind === 'polygon' ? 3 : 2)) return;
+
+      const spec = getBackdropPreset(state.defaultBackdropPreset);
+      const newId = createId('bd');
+
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        nextSelection: {
+          ...EMPTY_SELECTION,
+          backdropIds: [newId],
+        },
+        updater: (prev) => {
+          const existing = Object.values(prev.backdropShapes);
+          const maxZ = existing.reduce((acc, s) => Math.max(acc, s.zIndex), 0);
+          const count = existing.length + 1;
+          const nextShape: BackdropShape = {
+            id: newId,
+            name: `${spec.defaultName} ${count}`,
+            kind,
+            points,
+            fillColor: spec.fillColor,
+            followCanvasBg: spec.followCanvasBg,
+            opacity: spec.opacity,
+            width: spec.width,
+            lineCap: spec.lineCap,
+            cornerRadius: spec.cornerRadius,
+            borderEnabled: spec.borderEnabled,
+            borderColor: spec.borderColor,
+            borderWidth: spec.borderWidth,
+            zIndex: maxZ + 10,
+            visible: true,
+          };
+          return {
+            ...prev,
+            backdropShapes: {
+              ...prev.backdropShapes,
+              [newId]: nextShape,
+            },
+          };
+        },
+      });
+    },
+    [state.defaultBackdropPreset]
+  );
+
+  const updateBackdropShape = useCallback(
+    (shapeId: string, patch: Partial<BackdropShape>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.backdropShapes[shapeId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          backdropShapes: {
+            ...prev.backdropShapes,
+            [shapeId]: { ...target, ...patch },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const applyBackdropPresetToShape = useCallback(
+    (shapeId: string, preset: BackdropPresetId) => {
+      const spec = getBackdropPreset(preset);
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const target = prev.backdropShapes[shapeId];
+          if (!target) return prev;
+          return {
+            ...prev,
+            backdropShapes: {
+              ...prev.backdropShapes,
+              [shapeId]: {
+                ...target,
+                fillColor: spec.fillColor,
+                followCanvasBg: spec.followCanvasBg,
+                opacity: spec.opacity,
+                borderEnabled: spec.borderEnabled,
+                borderColor: spec.borderColor,
+                borderWidth: spec.borderWidth,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const duplicateBackdropShape = useCallback((shapeId: string) => {
+    const newId = createId('bd');
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: {
+        ...EMPTY_SELECTION,
+        backdropIds: [newId],
+      },
+      updater: (prev) => {
+        const src = prev.backdropShapes[shapeId];
+        if (!src) return prev;
+        const maxZ = Object.values(prev.backdropShapes).reduce(
+          (acc, s) => Math.max(acc, s.zIndex),
+          0
+        );
+        return {
+          ...prev,
+          backdropShapes: {
+            ...prev.backdropShapes,
+            [newId]: {
+              ...src,
+              id: newId,
+              name: `${src.name}（複製）`,
+              points: src.points.map((pt) => ({ x: pt.x + 1, y: pt.y + 1 })),
+              zIndex: maxZ + 10,
+            },
+          },
+        };
+      },
+    });
+  }, []);
+
+  const deleteBackdropShape = useCallback((shapeId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => {
+        if (!prev.backdropShapes[shapeId]) return prev;
+        const next = { ...prev.backdropShapes };
+        delete next[shapeId];
+        return {
+          ...prev,
+          backdropShapes: next,
+        };
+      },
+    });
+  }, []);
+
+  const moveBackdropOrder = useCallback(
+    (shapeId: string, direction: 'up' | 'down') => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const ordered = Object.values(prev.backdropShapes).sort(
+            (a, b) => a.zIndex - b.zIndex
+          );
+          const idx = ordered.findIndex((s) => s.id === shapeId);
+          if (idx === -1) return prev;
+          const swapIdx = direction === 'up' ? idx + 1 : idx - 1;
+          if (swapIdx < 0 || swapIdx >= ordered.length) return prev;
+
+          const nextOrder = [...ordered];
+          [nextOrder[idx], nextOrder[swapIdx]] = [
+            nextOrder[swapIdx],
+            nextOrder[idx],
+          ];
+          const nextShapes: Record<string, BackdropShape> = {};
+          nextOrder.forEach((s, i) => {
+            nextShapes[s.id] = { ...s, zIndex: (i + 1) * 10 };
+          });
+          return {
+            ...prev,
+            backdropShapes: nextShapes,
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const deleteBackdropVertex = useCallback(
+    (shapeId: string, vertexIndex: number) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => applyDeleteBackdropVertex(prev, shapeId, vertexIndex),
+      });
+    },
+    []
+  );
+
   const applyThemePreset = useCallback((preset: MapThemePreset) => {
     dispatch({ type: 'APPLY_THEME_PRESET', preset });
   }, []);
@@ -1628,6 +1876,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         stationGroups: createShowcaseStationGroups(),
         transferFrames: createShowcaseTransferFrames(),
         crossingOverrides: {},
+        backdropShapes: {},
       }),
     });
   }, []);
@@ -1643,6 +1892,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         stationGroups: {},
         transferFrames: {},
         crossingOverrides: {},
+        backdropShapes: {},
       }),
     });
   }, []);
@@ -1749,6 +1999,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateCrossingOverride,
       resetCrossingOverride,
       resetAllCrossingOverrides,
+      setDefaultBackdropKind,
+      setDefaultBackdropPreset,
+      commitBackdropShape,
+      updateBackdropShape,
+      applyBackdropPresetToShape,
+      duplicateBackdropShape,
+      deleteBackdropShape,
+      moveBackdropOrder,
+      deleteBackdropVertex,
       applyThemePreset,
       importProject,
       newBlankProject,
@@ -1815,6 +2074,15 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateCrossingOverride,
       resetCrossingOverride,
       resetAllCrossingOverrides,
+      setDefaultBackdropKind,
+      setDefaultBackdropPreset,
+      commitBackdropShape,
+      updateBackdropShape,
+      applyBackdropPresetToShape,
+      duplicateBackdropShape,
+      deleteBackdropShape,
+      moveBackdropOrder,
+      deleteBackdropVertex,
       applyThemePreset,
       importProject,
       newBlankProject,

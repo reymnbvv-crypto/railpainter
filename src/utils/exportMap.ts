@@ -7,6 +7,7 @@ const XLINK_NS = 'http://www.w3.org/1999/xlink';
 
 /** 正式匯出之內容圖層順序（嚴格排除原點標記與編輯互動覆蓋層） */
 export const EXPORT_LAYER_IDS = [
+  'layer-backdrop',
   'layer-transfer-bg',
   'layer-lines',
   'layer-transfer-connectors',
@@ -47,7 +48,7 @@ export interface ExportMetrics {
 /**
  * 計算畫布中正式內容層（不含 #layer-overlay 與 #origin-marker）之世界座標聯合外接框。
  * 優先讀取瀏覽器 SVG DOM 的精確 getBBox()（含站名文字與附屬圖示實際佔寬），
- * 並補上路線筆畫半寬緩衝，確保邊緣不裁切。
+ * 並補上路線與河流筆畫半寬緩衝，確保邊緣不裁切。
  */
 export function computeExportContentBounds(
   svgEl: SVGSVGElement | null,
@@ -58,6 +59,20 @@ export function computeExportContentBounds(
   let maxX = -Infinity;
   let maxY = -Infinity;
   let hasAny = false;
+
+  // 計算底圖河流最大半寬（SVG getBBox() 不計入 stroke-width）
+  const maxRiverHalfStrokePx = Object.values(project.backdropShapes ?? {}).reduce(
+    (maxPx, shape) => {
+      if (!shape.visible) return maxPx;
+      const borderPad = shape.borderEnabled ? shape.borderWidth : 0;
+      const half =
+        shape.kind === 'river'
+          ? (shape.width * GRID_UNIT) / 2 + borderPad
+          : borderPad;
+      return Math.max(maxPx, half);
+    },
+    6
+  );
 
   if (svgEl) {
     for (const layerId of EXPORT_LAYER_IDS) {
@@ -74,13 +89,15 @@ export function computeExportContentBounds(
         ) {
           continue;
         }
-        // SVG getBBox() 不計入 stroke-width，路線層需加上最大線寬＋過橋描邊半徑緩衝
+        // SVG getBBox() 不計入 stroke-width，路線與河流層需加上筆畫半寬緩衝
         const strokeBuffer =
-          layerId === 'layer-lines'
-            ? Math.ceil(GRID_UNIT * 0.72)
-            : layerId === 'layer-labels'
-              ? 8
-              : 10;
+          layerId === 'layer-backdrop'
+            ? Math.ceil(maxRiverHalfStrokePx + 2)
+            : layerId === 'layer-lines'
+              ? Math.ceil(GRID_UNIT * 0.72)
+              : layerId === 'layer-labels'
+                ? 8
+                : 10;
 
         minX = Math.min(minX, bbox.x - strokeBuffer);
         minY = Math.min(minY, bbox.y - strokeBuffer);
@@ -95,6 +112,20 @@ export function computeExportContentBounds(
 
   // 若 DOM 不可用，改以純數學座標估算保底
   if (!hasAny) {
+    for (const shape of Object.values(project.backdropShapes ?? {})) {
+      if (!shape.visible) continue;
+      const pad =
+        shape.kind === 'river' ? (shape.width * GRID_UNIT) / 2 + 4 : 6;
+      for (const pt of shape.points) {
+        const wx = pt.x * GRID_UNIT;
+        const wy = pt.y * GRID_UNIT;
+        minX = Math.min(minX, wx - pad);
+        minY = Math.min(minY, wy - pad);
+        maxX = Math.max(maxX, wx + pad);
+        maxY = Math.max(maxY, wy + pad);
+        hasAny = true;
+      }
+    }
     for (const path of Object.values(project.paths)) {
       const line = project.lines[path.lineId];
       if (!line?.visible) continue;

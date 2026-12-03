@@ -8,6 +8,7 @@ import {
   MousePointer2,
   Scissors,
   Spline,
+  Waves,
 } from 'lucide-react';
 import { useEditorStore } from '../store/useEditorStore';
 import type { EditorTool } from '../types/map';
@@ -18,7 +19,7 @@ interface ToolItem {
   shortcut: string;
   icon: React.ReactNode;
   danger?: boolean;
-  group: 'primary' | 'delete' | 'station-group';
+  group: 'primary' | 'delete' | 'station-group' | 'environment';
 }
 
 const TOOL_ITEMS: ToolItem[] = [
@@ -80,6 +81,13 @@ const TOOL_ITEMS: ToolItem[] = [
     icon: <Frame size={18} />,
     group: 'station-group',
   },
+  {
+    id: 'backdrop',
+    label: '8 方位水域、河流與地理區塊',
+    shortcut: 'W',
+    icon: <Waves size={18} />,
+    group: 'environment',
+  },
 ];
 
 export const ToolRail: React.FC = () => {
@@ -114,6 +122,8 @@ export const ToolRail: React.FC = () => {
       {renderGroup('delete')}
       <div className="toolrail-group-sep" />
       {renderGroup('station-group')}
+      <div className="toolrail-group-sep" />
+      {renderGroup('environment')}
     </aside>
   );
 };

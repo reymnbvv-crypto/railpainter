@@ -4,6 +4,13 @@ import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type { GridPoint, ProjectData, Station } from '../types/map';
 import {
+  applyInsertBackdropVertex,
+  applyMoveBackdropVertex,
+  applyTranslateBackdropShape,
+  finalizeBackdropPoints,
+  getBackdropPreset,
+} from '../utils/backdropGeometry';
+import {
   buildCrossingRenderPlan,
   detectNonStationCrossings,
 } from '../utils/crossingGeometry';
@@ -37,6 +44,7 @@ import {
   type LineSnapResult,
   type StationSpanHit,
 } from '../utils/stationGeometry';
+import { BackdropLayer } from './BackdropLayer';
 import { LabelsLayer, type LabelEntityKind } from './LabelsLayer';
 import { LinesLayer } from './LinesLayer';
 import { StationsLayer, StationSymbol } from './StationsLayer';
@@ -52,6 +60,7 @@ const TOOL_LABELS: Record<string, string> = {
   'draw-line': '拉線工具',
   station: '放置車站',
   crossing: '立體交叉高低',
+  backdrop: '水域與地理底圖',
   'delete-span': '站間線路刪除',
   eraser: '局部橡皮擦',
   merge: '合併車站',
@@ -98,6 +107,22 @@ type DragSession =
       origOffsetY: number;
       baseProject: ProjectData;
       moved: boolean;
+    }
+  | {
+      kind: 'backdrop-vertex';
+      shapeId: string;
+      vertexIndex: number;
+      dragBase: ProjectData;
+      historySnapshot: ProjectData;
+      alwaysCommit: boolean;
+      moved: boolean;
+    }
+  | {
+      kind: 'backdrop-body';
+      shapeId: string;
+      startGrid: GridPoint;
+      baseProject: ProjectData;
+      moved: boolean;
     };
 
 export const MapCanvas: React.FC<MapCanvasProps> = ({
@@ -128,6 +153,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     createTransferFrame,
     deleteTransferFrame,
     cycleCrossingOrder,
+    setDefaultBackdropKind,
+    commitBackdropShape,
+    deleteBackdropShape,
+    deleteBackdropVertex,
   } = useEditorStore();
 
   const {
@@ -135,6 +164,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     activeTool,
     activeLineId,
     defaultStationStyle,
+    defaultBackdropKind,
+    defaultBackdropPreset,
     spacePressed,
     cursorGrid,
     selection,
@@ -147,6 +178,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     stationGroups,
     transferFrames,
     crossingOverrides,
+    backdropShapes,
   } = state.project;
   const activeLine = lines[activeLineId];
 
@@ -177,7 +209,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const panAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const hasCenteredRef = useRef(false);
 
-  // 拉線工具草稿狀態
+  // 拉線／底圖繪製草稿狀態
   const [draftPoints, setDraftPoints] = useState<GridPoint[]>([]);
   const [flipBend, setFlipBend] = useState(false);
   const drawPointerDownRef = useRef<{
@@ -186,10 +218,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     startPoint: GridPoint;
   } | null>(null);
 
-  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移）
+  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖平移與頂點）
   const dragSessionRef = useRef<DragSession | null>(null);
 
-  // 橡皮擦懸停預覽（線段、車站或轉乘框）
+  // 橡皮擦懸停預覽（線段、車站、轉乘框或水域底圖）
   const [eraserHover, setEraserHover] = useState<{
     pathId: string;
     segIndex: number;
@@ -198,6 +230,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     null
   );
   const [hoveredEraseFrameId, setHoveredEraseFrameId] = useState<string | null>(
+    null
+  );
+  const [hoveredEraseBackdropId, setHoveredEraseBackdropId] = useState<string | null>(
     null
   );
 
@@ -220,7 +255,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     moved: boolean;
   } | null>(null);
 
-  // 切換工具或作用中路線時重置各工具暫態預覽
+  // 切換工具、作用中路線或底圖形狀種類時重置各工具暫態預覽
   useEffect(() => {
     setDraftPoints([]);
     setFlipBend(false);
@@ -228,11 +263,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setEraserHover(null);
     setHoveredEraseStationId(null);
     setHoveredEraseFrameId(null);
+    setHoveredEraseBackdropId(null);
     setStationSnapPreview(null);
     setSpanHover(null);
     setMarqueeBox(null);
     marqueeRef.current = null;
-  }, [activeTool, activeLineId]);
+  }, [activeTool, activeLineId, defaultBackdropKind]);
 
   // 首次掛載時自動將邏輯原點 (0, 0) 置中於畫布視口
   useEffect(() => {
@@ -263,9 +299,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => el.removeEventListener('wheel', handleWheel);
   }, [canvasContainerRef, viewport.zoom, zoomAt]);
 
-  // 拉線專屬快捷鍵（Tab / F 翻轉折彎、Backspace 退一點、Enter 完成、Esc 取消）
+  // 拉線與水域底圖繪製專屬快捷鍵（Tab / F 翻轉折彎、Backspace 退一點、Enter 完成、Esc 取消）
   useEffect(() => {
-    if (activeTool !== 'draw-line' || draftPoints.length === 0) return;
+    if (
+      (activeTool !== 'draw-line' && activeTool !== 'backdrop') ||
+      draftPoints.length === 0
+    ) {
+      return;
+    }
 
     const handleDraftKey = (e: KeyboardEvent) => {
       if (
@@ -284,8 +325,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         drawPointerDownRef.current = null;
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (draftPoints.length >= 2 && activeLineId) {
-          commitDrawnPath(activeLineId, draftPoints);
+        if (activeTool === 'draw-line') {
+          if (draftPoints.length >= 2 && activeLineId) {
+            commitDrawnPath(activeLineId, draftPoints);
+          }
+        } else {
+          commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
         }
         setDraftPoints([]);
         drawPointerDownRef.current = null;
@@ -297,7 +342,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     window.addEventListener('keydown', handleDraftKey);
     return () => window.removeEventListener('keydown', handleDraftKey);
-  }, [activeTool, draftPoints, activeLineId, commitDrawnPath]);
+  }, [
+    activeTool,
+    draftPoints,
+    activeLineId,
+    defaultBackdropKind,
+    flipBend,
+    commitDrawnPath,
+    commitBackdropShape,
+  ]);
 
   // 合併車站工具 (M) 專屬快捷鍵：Enter 確認合併、Esc 清除候選
   useEffect(() => {
@@ -769,12 +822,66 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ]
   );
 
+  // 水域／地理底圖點選、整塊拖曳與橡皮擦處理（鎖定時全面穿透）
+  const handleBackdropPointerDown = useCallback(
+    (shapeId: string, e: React.PointerEvent<SVGPathElement>) => {
+      if (spacePressed || e.button !== 0 || settings.lockBackdrop) return;
+
+      if (activeTool === 'eraser') {
+        e.stopPropagation();
+        deleteBackdropShape(shapeId);
+        setHoveredEraseBackdropId(null);
+        return;
+      }
+
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        const coords = getGridCoordsFromClient(e.clientX, e.clientY);
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [],
+          transferFrameIds: [],
+          crossingKey: null,
+          backdropIds: [shapeId],
+        });
+        if (coords) {
+          dragSessionRef.current = {
+            kind: 'backdrop-body',
+            shapeId,
+            startGrid: coords.snapped,
+            baseProject: state.project,
+            moved: false,
+          };
+        }
+      }
+    },
+    [
+      spacePressed,
+      settings.lockBackdrop,
+      activeTool,
+      deleteBackdropShape,
+      getGridCoordsFromClient,
+      setSelection,
+      state.project,
+    ]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    // 若正在點擊拉線中，右鍵直接提交並結束目前路徑（少於 2 點則取消）
-    if (e.button === 2 && activeTool === 'draw-line' && draftPoints.length > 0) {
+    // 若正在點擊拉線或繪製底圖中，右鍵直接提交並結束目前草稿（不足最少點數則取消）
+    if (
+      e.button === 2 &&
+      (activeTool === 'draw-line' || activeTool === 'backdrop') &&
+      draftPoints.length > 0
+    ) {
       e.preventDefault();
-      if (draftPoints.length >= 2 && activeLineId) {
-        commitDrawnPath(activeLineId, draftPoints);
+      if (activeTool === 'draw-line') {
+        if (draftPoints.length >= 2 && activeLineId) {
+          commitDrawnPath(activeLineId, draftPoints);
+        }
+      } else {
+        commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
       }
       setDraftPoints([]);
       drawPointerDownRef.current = null;
@@ -870,6 +977,55 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           dragged: false,
           startPoint: pt,
         };
+      }
+      return;
+    }
+
+    // 3B) 水域與地理底圖工具 (W)：純 8 方位河流帶（支援拖曳塗畫或逐點）與閉合多邊形
+    if (activeTool === 'backdrop') {
+      e.preventDefault();
+      const pt = coords.snapped;
+
+      if (draftPoints.length === 0) {
+        setDraftPoints([pt]);
+        drawPointerDownRef.current =
+          defaultBackdropKind === 'river'
+            ? { active: true, dragged: false, startPoint: pt }
+            : null;
+      } else {
+        const lastPt = draftPoints[draftPoints.length - 1];
+
+        // 多邊形模式：點回起點立即閉合並提交
+        if (
+          defaultBackdropKind === 'polygon' &&
+          draftPoints.length >= 3 &&
+          pointsEqual(pt, draftPoints[0])
+        ) {
+          commitBackdropShape(draftPoints, 'polygon', flipBend);
+          setDraftPoints([]);
+          drawPointerDownRef.current = null;
+          return;
+        }
+
+        // 雙擊／再點末點即完成提交
+        if (pointsEqual(pt, lastPt)) {
+          commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
+          setDraftPoints([]);
+          drawPointerDownRef.current = null;
+          return;
+        }
+
+        const routed = computeOctilinearRoute(lastPt, pt, flipBend);
+        const nextDraft = simplifyOctilinearPoints(
+          [...draftPoints, ...routed.slice(1)],
+          false
+        );
+
+        setDraftPoints(nextDraft);
+        drawPointerDownRef.current =
+          defaultBackdropKind === 'river'
+            ? { active: true, dragged: false, startPoint: pt }
+            : null;
       }
       return;
     }
@@ -1065,6 +1221,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             }
           }
         }
+      } else if (session.kind === 'backdrop-vertex') {
+        setCursorGrid(coords.snapped);
+        const nextProject = applyMoveBackdropVertex(
+          session.dragBase,
+          session.shapeId,
+          session.vertexIndex,
+          coords.snapped
+        );
+        if (nextProject !== session.dragBase) {
+          session.moved = true;
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'backdrop-body') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyTranslateBackdropShape(
+            session.baseProject,
+            session.shapeId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
       }
       return;
     }
@@ -1098,9 +1280,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 按住拖曳塗畫拉線（Drag-to-Paint）
+    // 按住拖曳塗畫（拉線工具 L 或水域底圖河流帶 W）
     if (
-      activeTool === 'draw-line' &&
+      (activeTool === 'draw-line' ||
+        (activeTool === 'backdrop' && defaultBackdropKind === 'river')) &&
       drawPointerDownRef.current?.active &&
       draftPoints.length > 0
     ) {
@@ -1118,7 +1301,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     // 橡皮擦懸停高亮
     if (activeTool === 'eraser') {
-      if (hoveredEraseStationId || hoveredEraseFrameId) {
+      if (hoveredEraseStationId || hoveredEraseFrameId || hoveredEraseBackdropId) {
         setEraserHover(null);
       } else {
         const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
@@ -1215,11 +1398,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 結束頂點／線段／車站／合併站群拖曳並寫入單步原子 Undo 歷史
+    // 結束頂點／線段／車站／合併站群／底圖拖曳並寫入單步原子 Undo 歷史
     if (dragSessionRef.current) {
       const session = dragSessionRef.current;
       dragSessionRef.current = null;
-      if (session.kind === 'vertex') {
+      if (session.kind === 'vertex' || session.kind === 'backdrop-vertex') {
         if (session.moved || session.alwaysCommit) {
           pushHistorySnapshot(session.historySnapshot);
         }
@@ -1229,13 +1412,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 結束按住拖曳塗畫拉線 → 自動提交折線
+    // 結束按住拖曳塗畫拉線／河流帶 → 自動提交
     if (drawPointerDownRef.current?.active) {
       const wasDragged = drawPointerDownRef.current.dragged;
       drawPointerDownRef.current = null;
-      if (wasDragged && draftPoints.length >= 2 && activeLineId) {
-        commitDrawnPath(activeLineId, draftPoints);
-        setDraftPoints([]);
+      if (wasDragged && draftPoints.length >= 2) {
+        if (activeTool === 'draw-line' && activeLineId) {
+          commitDrawnPath(activeLineId, draftPoints);
+          setDraftPoints([]);
+        } else if (activeTool === 'backdrop') {
+          commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
+          setDraftPoints([]);
+        }
       }
     }
   };
@@ -1246,6 +1434,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setEraserHover(null);
       setHoveredEraseStationId(null);
       setHoveredEraseFrameId(null);
+      setHoveredEraseBackdropId(null);
       setStationSnapPreview(null);
       setSpanHover(null);
     }
@@ -1306,6 +1495,63 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   };
 
+  const handleBackdropVertexPointerDown = (
+    shapeId: string,
+    vertexIndex: number,
+    e: React.PointerEvent<SVGCircleElement>
+  ) => {
+    if (e.button !== 0 || spacePressed || settings.lockBackdrop) return;
+    e.stopPropagation();
+    dragSessionRef.current = {
+      kind: 'backdrop-vertex',
+      shapeId,
+      vertexIndex,
+      dragBase: state.project,
+      historySnapshot: state.project,
+      alwaysCommit: false,
+      moved: false,
+    };
+  };
+
+  const handleBackdropMidpointPointerDown = (
+    shapeId: string,
+    segIndex: number,
+    midpoint: GridPoint,
+    e: React.PointerEvent<SVGRectElement>
+  ) => {
+    if (e.button !== 0 || spacePressed || settings.lockBackdrop) return;
+    e.stopPropagation();
+    const baseBeforeInsert = state.project;
+    const { project: withInserted, insertedIndex } = applyInsertBackdropVertex(
+      baseBeforeInsert,
+      shapeId,
+      segIndex,
+      midpoint
+    );
+    if (insertedIndex === -1) return;
+
+    setProjectSilent(() => withInserted);
+    setSelection({
+      pathIds: [],
+      selectedSegmentIndex: null,
+      stationIds: [],
+      groupIds: [],
+      transferFrameIds: [],
+      crossingKey: null,
+      backdropIds: [shapeId],
+    });
+
+    dragSessionRef.current = {
+      kind: 'backdrop-vertex',
+      shapeId,
+      vertexIndex: insertedIndex,
+      dragBase: withInserted,
+      historySnapshot: baseBeforeInsert,
+      alwaysCommit: true,
+      moved: false,
+    };
+  };
+
   // 計算 SVG Pattern 網格
   const minorStepPx = GRID_UNIT * viewport.zoom;
   const majorStepPx = GRID_UNIT * 5 * viewport.zoom;
@@ -1329,6 +1575,68 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return compileSimpleRoundedD(draftPreviewPoints, settings.cornerRadius, false);
   }, [draftPreviewPoints, settings.cornerRadius]);
 
+  // 水域／地理底圖即時預覽（8 方位河流帶與圓角閉合多邊形）
+  const backdropPreview = useMemo(() => {
+    if (activeTool !== 'backdrop' || draftPoints.length === 0) return null;
+    const spec = getBackdropPreset(defaultBackdropPreset);
+    const fill = spec.followCanvasBg ? settings.backgroundColor : spec.fillColor;
+    const isClosingPolygon =
+      defaultBackdropKind === 'polygon' &&
+      draftPoints.length >= 3 &&
+      Boolean(cursorGrid && pointsEqual(cursorGrid, draftPoints[0]));
+
+    let rawPts = draftPoints;
+    if (cursorGrid && !drawPointerDownRef.current?.dragged && !isClosingPolygon) {
+      const lastPt = draftPoints[draftPoints.length - 1];
+      if (!pointsEqual(lastPt, cursorGrid)) {
+        const routed = computeOctilinearRoute(lastPt, cursorGrid, flipBend);
+        rawPts = [...draftPoints, ...routed.slice(1)];
+      }
+    }
+
+    if (defaultBackdropKind === 'polygon') {
+      const closedPts = finalizeBackdropPoints(rawPts, 'polygon', flipBend);
+      if (closedPts.length >= 3) {
+        return {
+          spec,
+          fill,
+          isClosed: true,
+          isClosingPolygon,
+          d: compileSimpleRoundedD(closedPts, spec.cornerRadius, true),
+        };
+      }
+      return {
+        spec,
+        fill,
+        isClosed: false,
+        isClosingPolygon: false,
+        d:
+          rawPts.length >= 2
+            ? compileSimpleRoundedD(rawPts, spec.cornerRadius, false)
+            : '',
+      };
+    }
+
+    return {
+      spec,
+      fill,
+      isClosed: false,
+      isClosingPolygon: false,
+      d:
+        rawPts.length >= 2
+          ? compileSimpleRoundedD(rawPts, spec.cornerRadius, false)
+          : '',
+    };
+  }, [
+    activeTool,
+    draftPoints,
+    cursorGrid,
+    defaultBackdropKind,
+    defaultBackdropPreset,
+    flipBend,
+    settings.backgroundColor,
+  ]);
+
   const hoveredAttachment = useMemo(() => {
     if (activeTool !== 'draw-line' || !cursorGrid || !activeLineId) return null;
     return findSameLineAttachment(cursorGrid, activeLineId, paths);
@@ -1338,6 +1646,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const selectedPath =
     activeTool === 'select' && selection.pathIds.length === 1
       ? paths[selection.pathIds[0]] ?? null
+      : null;
+
+  // 選取單一水域／地理底圖且未鎖定時顯示其頂點與中點把手
+  const selectedBackdrop =
+    activeTool === 'select' &&
+    !settings.lockBackdrop &&
+    (selection.backdropIds?.length ?? 0) === 1
+      ? backdropShapes[selection.backdropIds![0]] ?? null
       : null;
 
   const selectedSegmentD = useMemo(() => {
@@ -1549,6 +1865,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             </g>
           )}
 
+          {/* 第 1.5 層：8 方位水域、河流與地理區塊底圖層（位於所有路線與轉乘框之下） */}
+          <BackdropLayer
+            shapes={backdropShapes}
+            settings={settings}
+            selectedBackdropIds={selection.backdropIds ?? []}
+            interactive={activeTool === 'select' || activeTool === 'eraser'}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseBackdropId={
+              activeTool === 'eraser' ? hoveredEraseBackdropId : null
+            }
+            onBackdropPointerDown={handleBackdropPointerDown}
+            onBackdropHover={
+              activeTool === 'eraser' ? setHoveredEraseBackdropId : undefined
+            }
+          />
+
           {/* 第 2 層：轉乘框底色層（tinted-zone 底色區，於路線之下） */}
           <TransferFramesLayer
             layer="bg"
@@ -1712,19 +2044,74 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 />
               </g>
             )}
+
+            {/* 水域與地理底圖工具 (W) 即時繪製預覽 */}
+            {backdropPreview && backdropPreview.d && (
+              <g pointerEvents="none">
+                {defaultBackdropKind === 'river' ? (
+                  <path
+                    d={backdropPreview.d}
+                    fill="none"
+                    stroke={backdropPreview.fill}
+                    strokeWidth={backdropPreview.spec.width * GRID_UNIT}
+                    strokeLinecap={backdropPreview.spec.lineCap}
+                    strokeLinejoin="round"
+                    opacity={0.68}
+                  />
+                ) : backdropPreview.isClosed ? (
+                  <path
+                    d={backdropPreview.d}
+                    fill={backdropPreview.fill}
+                    stroke={backdropPreview.spec.borderColor}
+                    strokeWidth={backdropPreview.spec.borderWidth}
+                    strokeLinejoin="round"
+                    opacity={0.62}
+                  />
+                ) : null}
+                <path
+                  d={backdropPreview.d}
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeWidth={1.8 / viewport.zoom}
+                  strokeDasharray={`${6 / viewport.zoom} ${4 / viewport.zoom}`}
+                  opacity={0.82}
+                />
+              </g>
+            )}
+
             {draftPoints.map((pt, idx) => {
               const w = gridToWorld(pt);
+              const isPolygonCloseTarget =
+                idx === 0 &&
+                activeTool === 'backdrop' &&
+                defaultBackdropKind === 'polygon' &&
+                draftPoints.length >= 3;
+              const accent = activeTool === 'backdrop' ? '#0284C7' : '#0E62C6';
               return (
-                <circle
-                  key={`draft-pt-${idx}`}
-                  cx={w.x}
-                  cy={w.y}
-                  r={4.5 / viewport.zoom}
-                  fill={idx === 0 ? '#0E62C6' : '#FFFFFF'}
-                  stroke="#0E62C6"
-                  strokeWidth={2 / viewport.zoom}
-                  pointerEvents="none"
-                />
+                <g key={`draft-pt-${idx}`} pointerEvents="none">
+                  {isPolygonCloseTarget && (
+                    <circle
+                      cx={w.x}
+                      cy={w.y}
+                      r={(backdropPreview?.isClosingPolygon ? 12 : 9) / viewport.zoom}
+                      fill={
+                        backdropPreview?.isClosingPolygon
+                          ? 'rgba(2, 132, 199, 0.28)'
+                          : 'rgba(2, 132, 199, 0.12)'
+                      }
+                      stroke="#0284C7"
+                      strokeWidth={1.8 / viewport.zoom}
+                    />
+                  )}
+                  <circle
+                    cx={w.x}
+                    cy={w.y}
+                    r={4.5 / viewport.zoom}
+                    fill={idx === 0 ? accent : '#FFFFFF'}
+                    stroke={accent}
+                    strokeWidth={2 / viewport.zoom}
+                  />
+                </g>
               );
             })}
 
@@ -1860,6 +2247,91 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                       }}
                     >
                       <title>拖曳移動頂點；雙擊或右鍵刪除此轉折點</title>
+                    </circle>
+                  );
+                })}
+              </g>
+            )}
+
+            {/* 選取水域／地理底圖之局部修改控點（未鎖定時顯示） */}
+            {selectedBackdrop && (
+              <g id="selected-backdrop-handles">
+                {(() => {
+                  const pts = selectedBackdrop.points;
+                  const segCount =
+                    selectedBackdrop.kind === 'polygon'
+                      ? pts.length
+                      : pts.length - 1;
+                  const handles: React.ReactNode[] = [];
+                  for (let i = 0; i < segCount; i++) {
+                    const a = pts[i];
+                    const b = pts[(i + 1) % pts.length];
+                    const mid: GridPoint = {
+                      x: (a.x + b.x) / 2,
+                      y: (a.y + b.y) / 2,
+                    };
+                    const midW = gridToWorld(mid);
+                    const size = 8 / viewport.zoom;
+                    handles.push(
+                      <rect
+                        key={`bd-mid-${selectedBackdrop.id}-${i}`}
+                        x={midW.x - size / 2}
+                        y={midW.y - size / 2}
+                        width={size}
+                        height={size}
+                        rx={2 / viewport.zoom}
+                        transform={`rotate(45 ${midW.x} ${midW.y})`}
+                        fill="#FFFFFF"
+                        stroke="#0284C7"
+                        strokeWidth={1.5 / viewport.zoom}
+                        opacity={0.9}
+                        style={{ cursor: 'crosshair' }}
+                        onPointerDown={(e) =>
+                          handleBackdropMidpointPointerDown(
+                            selectedBackdrop.id,
+                            i,
+                            mid,
+                            e
+                          )
+                        }
+                      >
+                        <title>拖曳即可在此底圖邊線中央拉出新頂點</title>
+                      </rect>
+                    );
+                  }
+                  return handles;
+                })()}
+
+                {selectedBackdrop.points.map((pt, idx) => {
+                  const w = gridToWorld(pt);
+                  return (
+                    <circle
+                      key={`bd-vtx-${selectedBackdrop.id}-${idx}`}
+                      cx={w.x}
+                      cy={w.y}
+                      r={6 / viewport.zoom}
+                      fill="#FFFFFF"
+                      stroke="#0284C7"
+                      strokeWidth={2.2 / viewport.zoom}
+                      style={{ cursor: 'move' }}
+                      onPointerDown={(e) =>
+                        handleBackdropVertexPointerDown(
+                          selectedBackdrop.id,
+                          idx,
+                          e
+                        )
+                      }
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        deleteBackdropVertex(selectedBackdrop.id, idx);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        deleteBackdropVertex(selectedBackdrop.id, idx);
+                      }}
+                    >
+                      <title>拖曳調整底圖頂點；雙擊或右鍵刪除此頂點</title>
                     </circle>
                   );
                 })}
@@ -2032,7 +2504,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   )}
                   <circle
                     r={3.5 / viewport.zoom}
-                    fill={effectiveSnapStep === 0.5 ? '#D97706' : '#0E62C6'}
+                    fill={
+                      effectiveSnapStep === 0.5
+                        ? '#D97706'
+                        : activeTool === 'backdrop'
+                          ? '#0284C7'
+                          : '#0E62C6'
+                    }
                     stroke="#FFFFFF"
                     strokeWidth={1.4 / viewport.zoom}
                   />
@@ -2042,12 +2520,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、合併候選操作、立體交叉或站間刪除區間 */}
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、合併候選操作、立體交叉或站間刪除區間 */}
       <div
         className={`canvas-floating-pill ${
           activeTool === 'merge' ||
           activeTool === 'transfer-frame' ||
-          activeTool === 'crossing'
+          activeTool === 'crossing' ||
+          activeTool === 'backdrop'
             ? 'is-interactive'
             : ''
         }`}
@@ -2065,15 +2544,88 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     ? '#7C3AED'
                     : activeTool === 'crossing'
                       ? '#D97706'
-                      : activeTool === 'station' &&
-                          stationSnapPreview?.passingLines[0]
-                        ? stationSnapPreview.passingLines[0].color
-                        : activeLine?.color ?? '#0070BD',
+                      : activeTool === 'backdrop'
+                        ? '#0284C7'
+                        : activeTool === 'station' &&
+                            stationSnapPreview?.passingLines[0]
+                          ? stationSnapPreview.passingLines[0].color
+                          : activeLine?.color ?? '#0070BD',
           }}
         />
         <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
 
-        {activeTool === 'crossing' ? (
+        {activeTool === 'backdrop' ? (
+          <>
+            <span>·</span>
+            <button
+              id="btn-hud-backdrop-river"
+              type="button"
+              className={`pill-action-btn ${
+                defaultBackdropKind === 'river' ? 'is-sky' : ''
+              }`}
+              onClick={() => setDefaultBackdropKind('river')}
+            >
+              河流帶
+            </button>
+            <button
+              id="btn-hud-backdrop-polygon"
+              type="button"
+              className={`pill-action-btn ${
+                defaultBackdropKind === 'polygon' ? 'is-sky' : ''
+              }`}
+              onClick={() => setDefaultBackdropKind('polygon')}
+            >
+              封閉區域
+            </button>
+            <span>
+              {draftPoints.length > 0
+                ? defaultBackdropKind === 'polygon'
+                  ? `已點 ${draftPoints.length} 點 · Tab 翻轉 · 點回起點／右鍵／Enter 閉合`
+                  : `已點 ${draftPoints.length} 點 · Tab 翻轉 · 雙擊／右鍵／Enter 完成`
+                : defaultBackdropKind === 'polygon'
+                  ? '逐點點擊繪製 8 方位海域／綠地／島嶼'
+                  : '逐點點擊或按住拖曳繪製 8 方位河流'}
+            </span>
+            {draftPoints.length >= (defaultBackdropKind === 'polygon' ? 3 : 2) && (
+              <button
+                id="btn-hud-backdrop-commit"
+                type="button"
+                className="pill-action-btn is-sky"
+                onClick={() => {
+                  commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
+                  setDraftPoints([]);
+                  drawPointerDownRef.current = null;
+                }}
+              >
+                完成 (Enter)
+              </button>
+            )}
+            {draftPoints.length > 0 && (
+              <button
+                id="btn-hud-backdrop-cancel"
+                type="button"
+                className="pill-action-btn"
+                onClick={() => {
+                  setDraftPoints([]);
+                  drawPointerDownRef.current = null;
+                }}
+              >
+                取消 (Esc)
+              </button>
+            )}
+            {settings.lockBackdrop && (
+              <button
+                id="btn-hud-unlock-backdrop"
+                type="button"
+                className="pill-action-btn"
+                title="底圖目前已鎖定（選取工具無法拖動底圖），點擊立即解鎖"
+                onClick={() => updateSettings({ lockBackdrop: false }, false)}
+              >
+                已鎖定 · 點此解鎖
+              </button>
+            )}
+          </>
+        ) : activeTool === 'crossing' ? (
           <>
             <span>·</span>
             <span>

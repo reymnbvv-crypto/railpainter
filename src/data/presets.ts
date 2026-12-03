@@ -612,6 +612,7 @@ export function createInitialProject(): ProjectData {
       showCrossings: true,
       defaultCrossingStyle: 'gap',
       crossingGap: 0.18,
+      lockBackdrop: false,
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
@@ -621,5 +622,6 @@ export function createInitialProject(): ProjectData {
     stationGroups: createShowcaseStationGroups(),
     transferFrames: createShowcaseTransferFrames(),
     crossingOverrides: {},
+    backdropShapes: {},
   };
 }

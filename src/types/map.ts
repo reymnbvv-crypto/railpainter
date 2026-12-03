@@ -192,6 +192,45 @@ export interface CrossingOverride {
 export type MapThemePreset = 'taipei' | 'tokyo' | 'mtr' | 'minimal';
 
 /** 專案全域設定 */
+/** 地理底圖幾何形態：river 開放帶狀河流、polygon 封閉多邊形區域（海域／綠地／島嶼／園區） */
+export type BackdropShapeKind = 'river' | 'polygon';
+
+/** 內建地理底圖預設樣式鍵 */
+export type BackdropPresetId =
+  | 'water-light'
+  | 'water-deep'
+  | 'park'
+  | 'zone'
+  | 'island';
+
+/** 8 方位河流、水域與地理區塊底圖元素 */
+export interface BackdropShape {
+  id: string;
+  name: string;
+  kind: BackdropShapeKind;
+  points: GridPoint[];
+  /** 主填色（河流為水體色；多邊形為區域填色） */
+  fillColor: string;
+  /** 若為 true 則自動跟隨畫布背景色（適合疊在海域／寬河道上方挖出陸地與島嶼） */
+  followCanvasBg: boolean;
+  /** 整體透明度（0.15 ~ 1.0） */
+  opacity: number;
+  /** 河流帶狀寬度（單位：格；僅 kind === 'river' 時使用，0.5 ~ 8.0） */
+  width: number;
+  /** 河流端點樣式（round 圓頭／butt 平頭延伸） */
+  lineCap: 'round' | 'butt';
+  /** 轉彎／岸線圓角半徑（單位：格，0 ~ 4.0） */
+  cornerRadius: number;
+  /** 是否繪製細水岸邊線／區域外框 */
+  borderEnabled: boolean;
+  borderColor: string;
+  /** 邊線粗細（世界像素，1 ~ 6） */
+  borderWidth: number;
+  /** 底圖圖層順序（數值越大越靠上，方便於海域上疊加島嶼或公園） */
+  zIndex: number;
+  visible: boolean;
+}
+
 export interface MapSettings {
   projectName: string;
   backgroundColor: string;
@@ -217,6 +256,8 @@ export interface MapSettings {
   defaultCrossingStyle: Exclude<CrossingVisualStyle, 'flat'>;
   /** 無站交會下層斷開縫隙寬度（單位：格） */
   crossingGap: number;
+  /** 鎖定水域／地理底圖圖層（鎖定後選取與框選完全穿透底圖，防止誤觸） */
+  lockBackdrop: boolean;
   /** 平移整段線路時是否自動帶動線上車站與交會支線 */
   moveStationsWithLine: boolean;
   themePreset: MapThemePreset;
@@ -233,6 +274,8 @@ export interface ProjectData {
   transferFrames: Record<string, TransferFrame>;
   /** 無站交會點個別高低順序／樣式覆寫表 */
   crossingOverrides: Record<string, CrossingOverride>;
+  /** 8 方位河流、水域與地理區塊底圖集合 */
+  backdropShapes: Record<string, BackdropShape>;
 }
 
 /** 編輯器主要工具 */
@@ -244,7 +287,8 @@ export type EditorTool =
   | 'eraser'
   | 'merge'
   | 'transfer-frame'
-  | 'crossing';
+  | 'crossing'
+  | 'backdrop';
 
 /** 畫布視角變換（以螢幕像素位移＋縮放倍率描述） */
 export interface Viewport {
@@ -266,4 +310,6 @@ export interface SelectionState {
   transferFrameIds: string[];
   /** 目前選取之無站交會點 key（用於立體交叉工具 O 編輯單點高低與樣式） */
   crossingKey?: string | null;
+  /** 目前選取之水域／地理底圖元素 ID */
+  backdropIds?: string[];
 }

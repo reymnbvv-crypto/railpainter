@@ -9,11 +9,14 @@ import {
   Eye,
   EyeOff,
   Frame,
+  Lock,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
   Ungroup,
+  Unlock,
+  Waves,
 } from 'lucide-react';
 import {
   createDefaultLabel,
@@ -40,6 +43,7 @@ import type {
   StationVisualStyle,
   TransferFrameType,
 } from '../types/map';
+import { BACKDROP_STYLE_PRESETS } from '../utils/backdropGeometry';
 import { detectNonStationCrossings } from '../utils/crossingGeometry';
 import {
   getContrastTextColor,
@@ -514,6 +518,13 @@ export const InspectorPanel: React.FC = () => {
     updateCrossingOverride,
     resetCrossingOverride,
     resetAllCrossingOverrides,
+    setDefaultBackdropKind,
+    setDefaultBackdropPreset,
+    updateBackdropShape,
+    applyBackdropPresetToShape,
+    duplicateBackdropShape,
+    deleteBackdropShape,
+    moveBackdropOrder,
     applyThemePreset,
     clearSelection,
     loadShowcase,
@@ -531,10 +542,19 @@ export const InspectorPanel: React.FC = () => {
     stationGroups,
     transferFrames,
     crossingOverrides,
+    backdropShapes,
   } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
+  const displayBackdrops = Object.values(backdropShapes).sort(
+    (a, b) => b.zIndex - a.zIndex
+  );
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
+
+  const selectedBackdrop =
+    (state.selection.backdropIds?.length ?? 0) === 1
+      ? backdropShapes[state.selection.backdropIds![0]] ?? null
+      : null;
 
   const detectedCrossings = useMemo(
     () =>
@@ -706,6 +726,9 @@ export const InspectorPanel: React.FC = () => {
           onClick={() => setActiveTab('layout')}
         >
           底圖與圖例
+          {displayBackdrops.length > 0 && (
+            <span className="tab-count">{displayBackdrops.length}</span>
+          )}
         </button>
         <button
           id="tab-inspector-canvas"
@@ -722,6 +745,474 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
+            {/* 0W. 水域與地理底圖繪製工具 (W) 筆刷設定卡片 */}
+            {state.activeTool === 'backdrop' && (
+              <section className="panel-section context-card is-sky-card">
+                <div className="panel-heading">
+                  <span>水域與地理底圖工具（W）</span>
+                  <button
+                    id="btn-panel-lock-backdrop-quick"
+                    type="button"
+                    className="mini-action-btn"
+                    title="開啟後選取工具將略過所有底圖，專心編輯車站與線路"
+                    onClick={() =>
+                      updateSettings({ lockBackdrop: !settings.lockBackdrop }, false)
+                    }
+                  >
+                    {settings.lockBackdrop ? <Lock size={11} /> : <Unlock size={11} />}
+                    <span>{settings.lockBackdrop ? '已鎖定' : '未鎖定'}</span>
+                  </button>
+                </div>
+
+                <div className="stacked-field">
+                  <span>形狀類型（純 8 方位＋圓角）</span>
+                  <div className="chip-row">
+                    <button
+                      id="btn-backdrop-kind-river"
+                      type="button"
+                      className={`mini-chip ${
+                        state.defaultBackdropKind === 'river' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setDefaultBackdropKind('river')}
+                    >
+                      河流帶（開放帶狀）
+                    </button>
+                    <button
+                      id="btn-backdrop-kind-polygon"
+                      type="button"
+                      className={`mini-chip ${
+                        state.defaultBackdropKind === 'polygon' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setDefaultBackdropKind('polygon')}
+                    >
+                      封閉多邊形（海域／公園／島嶼）
+                    </button>
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>快速地理預設樣式</span>
+                  <div className="backdrop-preset-grid">
+                    {BACKDROP_STYLE_PRESETS.map((preset) => {
+                      const isActive = state.defaultBackdropPreset === preset.id;
+                      const swatchFill = preset.followCanvasBg
+                        ? settings.backgroundColor
+                        : preset.fillColor;
+                      return (
+                        <button
+                          key={`bd-brush-${preset.id}`}
+                          id={`btn-backdrop-preset-${preset.id}`}
+                          type="button"
+                          className={`backdrop-preset-btn ${isActive ? 'is-active' : ''}`}
+                          title={`${preset.label} · ${preset.shortDesc}`}
+                          onClick={() => setDefaultBackdropPreset(preset.id)}
+                        >
+                          <span
+                            className={`backdrop-swatch-chip ${
+                              preset.followCanvasBg ? 'is-island' : ''
+                            }`}
+                            style={{
+                              backgroundColor: swatchFill,
+                              borderColor: preset.borderColor,
+                            }}
+                          />
+                          <span className="backdrop-preset-label">{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="micro-tip">
+                  {state.defaultBackdropKind === 'river'
+                    ? '河流帶支援「按住拖曳塗畫」或「逐點點擊」；Tab 翻轉折彎，右鍵／Enter 完成。'
+                    : '多邊形請逐點點擊 8 方位邊界，點回起點或右鍵／Enter 即自動閉合圓角；「陸地／島嶼」可壓在海域上方挖空河中島。'}
+                </div>
+              </section>
+            )}
+
+            {/* 0BD. 選中單一水域／地理底圖編輯卡片 */}
+            {selectedBackdrop && (
+              <section className="panel-section context-card is-sky-card">
+                <div className="panel-heading">
+                  <span>
+                    編輯地理底圖（
+                    {selectedBackdrop.kind === 'river' ? '河流帶' : '封閉區域'} ·{' '}
+                    {selectedBackdrop.points.length} 點）
+                  </span>
+                  <div className="line-row-actions">
+                    <button
+                      type="button"
+                      className="row-icon-btn"
+                      title="複製此底圖形狀"
+                      onClick={() => duplicateBackdropShape(selectedBackdrop.id)}
+                    >
+                      <Copy size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="row-icon-btn is-danger"
+                      title="刪除此底圖形狀 (Delete)"
+                      onClick={() => deleteBackdropShape(selectedBackdrop.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {settings.lockBackdrop && (
+                  <div className="global-override-banner">
+                    底圖目前已鎖定（畫布頂點把手暫時隱藏）。
+                    <button
+                      type="button"
+                      className="link-reset-btn"
+                      style={{ marginLeft: 6 }}
+                      onClick={() => updateSettings({ lockBackdrop: false }, false)}
+                    >
+                      立即解鎖編輯
+                    </button>
+                  </div>
+                )}
+
+                <label className="stacked-field">
+                  <span>底圖名稱</span>
+                  <input
+                    id="input-backdrop-name"
+                    type="text"
+                    className="text-input"
+                    value={selectedBackdrop.name}
+                    onChange={(e) =>
+                      updateBackdropShape(
+                        selectedBackdrop.id,
+                        { name: e.target.value },
+                        false
+                      )
+                    }
+                  />
+                </label>
+
+                <div className="stacked-field">
+                  <span>形狀模式</span>
+                  <div className="chip-row">
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedBackdrop.kind === 'river' ? 'is-active' : ''
+                      }`}
+                      onClick={() =>
+                        updateBackdropShape(
+                          selectedBackdrop.id,
+                          { kind: 'river' },
+                          true
+                        )
+                      }
+                    >
+                      河流帶
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedBackdrop.kind === 'polygon' ? 'is-active' : ''
+                      }`}
+                      disabled={selectedBackdrop.points.length < 3}
+                      title={
+                        selectedBackdrop.points.length < 3
+                          ? '需至少 3 個頂點才能轉為封閉多邊形'
+                          : '切換為封閉圓角多邊形'
+                      }
+                      onClick={() =>
+                        updateBackdropShape(
+                          selectedBackdrop.id,
+                          { kind: 'polygon' },
+                          true
+                        )
+                      }
+                    >
+                      封閉多邊形
+                    </button>
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>套用預設色票</span>
+                  <div className="backdrop-preset-grid">
+                    {BACKDROP_STYLE_PRESETS.map((preset) => {
+                      const swatchFill = preset.followCanvasBg
+                        ? settings.backgroundColor
+                        : preset.fillColor;
+                      return (
+                        <button
+                          key={`bd-apply-${preset.id}`}
+                          type="button"
+                          className="backdrop-preset-btn"
+                          title={`套用「${preset.label}」樣式`}
+                          onClick={() =>
+                            applyBackdropPresetToShape(selectedBackdrop.id, preset.id)
+                          }
+                        >
+                          <span
+                            className={`backdrop-swatch-chip ${
+                              preset.followCanvasBg ? 'is-island' : ''
+                            }`}
+                            style={{
+                              backgroundColor: swatchFill,
+                              borderColor: preset.borderColor,
+                            }}
+                          />
+                          <span className="backdrop-preset-label">{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span
+                    className="field-label"
+                    title="開啟時自動同步畫布背景色，疊加於海域或河流上方即可挖出河中島／陸地"
+                  >
+                    跟隨畫布底色（島嶼挖空）
+                  </span>
+                  <button
+                    id="toggle-backdrop-follow-bg"
+                    type="button"
+                    role="switch"
+                    aria-checked={selectedBackdrop.followCanvasBg}
+                    className={`toggle-switch ${
+                      selectedBackdrop.followCanvasBg ? 'is-on' : ''
+                    }`}
+                    onClick={() =>
+                      updateBackdropShape(
+                        selectedBackdrop.id,
+                        { followCanvasBg: !selectedBackdrop.followCanvasBg },
+                        true
+                      )
+                    }
+                  />
+                </div>
+
+                {!selectedBackdrop.followCanvasBg && (
+                  <label className="field-row">
+                    <span className="field-label">填色／水色</span>
+                    <span className="color-input-btn">
+                      <input
+                        id="input-backdrop-fill"
+                        type="color"
+                        value={selectedBackdrop.fillColor}
+                        onChange={(e) =>
+                          updateBackdropShape(
+                            selectedBackdrop.id,
+                            { fillColor: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>{selectedBackdrop.fillColor.toUpperCase()}</span>
+                    </span>
+                  </label>
+                )}
+
+                <div className="field-row">
+                  <span className="field-label">不透明度</span>
+                  <div className="range-group">
+                    <input
+                      id="input-backdrop-opacity"
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={selectedBackdrop.opacity}
+                      onChange={(e) =>
+                        updateBackdropShape(
+                          selectedBackdrop.id,
+                          { opacity: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {Math.round(selectedBackdrop.opacity * 100)}%
+                    </span>
+                  </div>
+                </div>
+
+                {selectedBackdrop.kind === 'river' && (
+                  <>
+                    <div className="field-row">
+                      <span className="field-label">河流寬度（格）</span>
+                      <div className="range-group">
+                        <input
+                          id="input-backdrop-width"
+                          type="range"
+                          min={0.5}
+                          max={8}
+                          step={0.25}
+                          value={selectedBackdrop.width}
+                          onChange={(e) =>
+                            updateBackdropShape(
+                              selectedBackdrop.id,
+                              { width: parseFloat(e.target.value) },
+                              false
+                            )
+                          }
+                        />
+                        <span className="mono-val">
+                          {selectedBackdrop.width.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="field-row">
+                      <span className="field-label">河道端點</span>
+                      <div className="chip-row">
+                        <button
+                          type="button"
+                          className={`mini-chip ${
+                            selectedBackdrop.lineCap === 'butt' ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            updateBackdropShape(
+                              selectedBackdrop.id,
+                              { lineCap: 'butt' },
+                              true
+                            )
+                          }
+                        >
+                          平切端點
+                        </button>
+                        <button
+                          type="button"
+                          className={`mini-chip ${
+                            selectedBackdrop.lineCap === 'round' ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            updateBackdropShape(
+                              selectedBackdrop.id,
+                              { lineCap: 'round' },
+                              true
+                            )
+                          }
+                        >
+                          圓頭端點
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="field-row">
+                  <span className="field-label">轉彎圓角（格）</span>
+                  <div className="range-group">
+                    <input
+                      id="input-backdrop-corner-radius"
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.1}
+                      value={selectedBackdrop.cornerRadius}
+                      onChange={(e) =>
+                        updateBackdropShape(
+                          selectedBackdrop.id,
+                          { cornerRadius: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {selectedBackdrop.cornerRadius.toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span className="field-label">顯示岸線／邊框</span>
+                  <button
+                    id="toggle-backdrop-border"
+                    type="button"
+                    role="switch"
+                    aria-checked={selectedBackdrop.borderEnabled}
+                    className={`toggle-switch ${
+                      selectedBackdrop.borderEnabled ? 'is-on' : ''
+                    }`}
+                    onClick={() =>
+                      updateBackdropShape(
+                        selectedBackdrop.id,
+                        { borderEnabled: !selectedBackdrop.borderEnabled },
+                        true
+                      )
+                    }
+                  />
+                </div>
+
+                {selectedBackdrop.borderEnabled && (
+                  <>
+                    <label className="field-row">
+                      <span className="field-label">岸線顏色</span>
+                      <span className="color-input-btn">
+                        <input
+                          type="color"
+                          value={selectedBackdrop.borderColor}
+                          onChange={(e) =>
+                            updateBackdropShape(
+                              selectedBackdrop.id,
+                              { borderColor: e.target.value },
+                              false
+                            )
+                          }
+                        />
+                        <span>{selectedBackdrop.borderColor.toUpperCase()}</span>
+                      </span>
+                    </label>
+                    <div className="field-row">
+                      <span className="field-label">岸線粗細（px）</span>
+                      <div className="range-group">
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={4}
+                          step={0.25}
+                          value={selectedBackdrop.borderWidth}
+                          onChange={(e) =>
+                            updateBackdropShape(
+                              selectedBackdrop.id,
+                              { borderWidth: parseFloat(e.target.value) },
+                              false
+                            )
+                          }
+                        />
+                        <span className="mono-val">
+                          {selectedBackdrop.borderWidth.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="demo-actions-row">
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => moveBackdropOrder(selectedBackdrop.id, 'up')}
+                  >
+                    <ArrowUp size={12} />
+                    <span>底圖上移一層</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => moveBackdropOrder(selectedBackdrop.id, 'down')}
+                  >
+                    <ArrowDown size={12} />
+                    <span>底圖下移一層</span>
+                  </button>
+                </div>
+
+                <div className="micro-tip">
+                  選取模式 (V) 下可拖曳整塊移動、拖曳藍色圓點調整頂點、拖曳菱形中點插入新頂點，雙擊／右鍵頂點即可刪除。
+                </div>
+              </section>
+            )}
+
             {/* 0O. 無站交會立體交叉工具 (O) 專屬操作卡片 */}
             {(state.activeTool === 'crossing' || selectedCrossing) && (
               <section className="panel-section context-card is-amber-card">
@@ -2602,22 +3093,163 @@ export const InspectorPanel: React.FC = () => {
               </div>
             </section>
 
-            {/* 後續階段預告（2C～2E） */}
+            {/* 8 方位水域與地理底圖圖層管理（Phase 2C） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>8 方位水域與地理底圖（工具 W）</span>
+                <span className="tab-count">{displayBackdrops.length}</span>
+              </div>
+
+              <div className="field-row">
+                <span
+                  className="field-label"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  title="鎖定後在選取／框選／橡皮擦模式下完全穿透底圖，避免編輯車站時誤拖水域"
+                >
+                  {settings.lockBackdrop ? <Lock size={12} /> : <Unlock size={12} />}
+                  <span>鎖定底圖（防誤觸）</span>
+                </span>
+                <button
+                  id="toggle-lock-backdrop"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.lockBackdrop}
+                  className={`toggle-switch ${
+                    settings.lockBackdrop ? 'is-on' : ''
+                  }`}
+                  onClick={() =>
+                    updateSettings(
+                      { lockBackdrop: !settings.lockBackdrop },
+                      false
+                    )
+                  }
+                />
+              </div>
+
+              <button
+                id="btn-open-backdrop-tool"
+                type="button"
+                className="secondary-btn"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  setTool('backdrop');
+                  setActiveTab('lines');
+                }}
+              >
+                <Waves size={13} />
+                <span>繪製水域／河流／地理區塊 (W)</span>
+              </button>
+
+              {displayBackdrops.length > 0 ? (
+                <div className="backdrop-layer-list">
+                  {displayBackdrops.map((shape, idx) => {
+                    const isSelected = selectedBackdrop?.id === shape.id;
+                    const swatchFill = shape.followCanvasBg
+                      ? settings.backgroundColor
+                      : shape.fillColor;
+                    const kindLabel = shape.followCanvasBg
+                      ? '島嶼'
+                      : shape.kind === 'river'
+                        ? '河流'
+                        : '區域';
+                    return (
+                      <div
+                        key={shape.id}
+                        className={`backdrop-layer-row ${
+                          isSelected ? 'is-active' : ''
+                        } ${!shape.visible ? 'is-hidden' : ''}`}
+                        onClick={() => {
+                          setTool('select');
+                          setSelection({
+                            pathIds: [],
+                            selectedSegmentIndex: null,
+                            stationIds: [],
+                            groupIds: [],
+                            transferFrameIds: [],
+                            crossingKey: null,
+                            backdropIds: [shape.id],
+                          });
+                          setActiveTab('lines');
+                        }}
+                      >
+                        <div className="backdrop-layer-info">
+                          <span
+                            className={`backdrop-swatch-chip ${
+                              shape.followCanvasBg ? 'is-island' : ''
+                            }`}
+                            style={{
+                              backgroundColor: swatchFill,
+                              borderColor: shape.borderEnabled
+                                ? shape.borderColor
+                                : 'rgba(100,116,139,0.45)',
+                            }}
+                          />
+                          <span className="backdrop-layer-name">{shape.name}</span>
+                          <span className="backdrop-layer-tag">{kindLabel}</span>
+                        </div>
+                        <div
+                          className="line-row-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="row-icon-btn"
+                            title={shape.visible ? '隱藏此底圖' : '顯示此底圖'}
+                            onClick={() =>
+                              updateBackdropShape(
+                                shape.id,
+                                { visible: !shape.visible },
+                                true
+                              )
+                            }
+                          >
+                            {shape.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="row-icon-btn"
+                            title="上移一層（壓在下方水域之上，適合河中島）"
+                            disabled={idx === 0}
+                            onClick={() => moveBackdropOrder(shape.id, 'up')}
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="row-icon-btn"
+                            title="下移一層"
+                            disabled={idx === displayBackdrops.length - 1}
+                            onClick={() => moveBackdropOrder(shape.id, 'down')}
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="row-icon-btn is-danger"
+                            title="刪除此底圖"
+                            onClick={() => deleteBackdropShape(shape.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="micro-tip">
+                  尚未繪製任何地理底圖。按 W 可繪製 8 方位圓角河流、海域、公園綠地與畫布底色島嶼，繪畢後可開啟上方「鎖定底圖」防誤觸。
+                </div>
+              )}
+            </section>
+
+            {/* 後續階段預告（2D～2E） */}
             <section className="panel-section">
               <div className="panel-heading">
                 <span>後續版面與環境模組</span>
                 <span className="tab-count">V2</span>
               </div>
               <div className="v2-roadmap-list">
-                <div className="v2-roadmap-item">
-                  <div className="v2-roadmap-head">
-                    <span>8 方位水域、河流與地理區塊（工具 W）</span>
-                    <span className="v2-roadmap-badge">2C</span>
-                  </div>
-                  <div className="v2-roadmap-desc">
-                    純 8 方位圓角河流帶、閉合海域／綠地／島嶼挖空與底圖鎖定防誤觸開關。
-                  </div>
-                </div>
                 <div className="v2-roadmap-item">
                   <div className="v2-roadmap-head">
                     <span>自動圖例、線網標題框與指北針</span>
@@ -2909,6 +3541,8 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">Tab / F</span>
                 <span>立體交叉高低工具</span>
                 <span className="kbd">O</span>
+                <span>水域與地理底圖工具</span>
+                <span className="kbd">W</span>
                 <span>兩站間線路刪除工具</span>
                 <span className="kbd">X</span>
                 <span>合併車站／轉乘框工具</span>
@@ -2931,7 +3565,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V2B 就緒：新增無站交會立體交叉自動偵測與反轉工具（O），支援純向量透明斷開縫隙、高架橋翼線與多線高度排序。按 ? 可隨時查閱完整指南。
+              RailPainter V2C 就緒：新增 8 方位水域、河流與地理區塊底圖工具（W），支援圓角河流帶、海域／公園／島嶼挖空預設與底圖防誤觸鎖定。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

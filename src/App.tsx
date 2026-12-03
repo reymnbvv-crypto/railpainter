@@ -22,6 +22,7 @@ const TOOL_HOTKEYS: Record<string, EditorTool> = {
   e: 'eraser',
   m: 'merge',
   t: 'transfer-frame',
+  w: 'backdrop',
 };
 
 export interface ToastNotice {
@@ -63,6 +64,7 @@ const EditorWorkspace: React.FC = () => {
     deleteStations,
     deleteStationGroup,
     deleteTransferFrame,
+    deleteBackdropShape,
     importProject,
     newBlankProject,
   } = useEditorStore();
@@ -217,6 +219,13 @@ const EditorWorkspace: React.FC = () => {
           state.selection.pathIds.forEach((pid) => deletePath(pid));
           return;
         }
+        if ((state.selection.backdropIds?.length ?? 0) > 0) {
+          e.preventDefault();
+          state.selection.backdropIds?.forEach((bid) =>
+            deleteBackdropShape(bid)
+          );
+          return;
+        }
       }
 
       if (e.code === 'Space') {
@@ -282,10 +291,12 @@ const EditorWorkspace: React.FC = () => {
     state.selection.stationIds,
     state.selection.groupIds,
     state.selection.transferFrameIds,
+    state.selection.backdropIds,
     deletePath,
     deleteStations,
     deleteStationGroup,
     deleteTransferFrame,
+    deleteBackdropShape,
   ]);
 
   return (
