@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import type {
   RailLine,
   RailPath,
@@ -240,6 +240,7 @@ export const StationSymbol: React.FC<{
       {renderCoreShape()}
       {isSelected && (
         <circle
+          data-export-exclude="true"
           r={GRID_UNIT * 0.64}
           fill={highlightFill}
           stroke={highlightStroke}
@@ -250,6 +251,7 @@ export const StationSymbol: React.FC<{
       )}
       {isEraseHover && (
         <circle
+          data-export-exclude="true"
           r={GRID_UNIT * 0.62}
           fill="rgba(225, 29, 72, 0.2)"
           stroke="#E11D48"
@@ -275,14 +277,33 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
   onGroupPointerDown,
   onStationHover,
 }) => {
-  const selectedStationSet = new Set(selectedStationIds);
-  const selectedGroupSet = new Set(selectedGroupIds);
+  const selectedStationSet = useMemo(
+    () => new Set(selectedStationIds),
+    [selectedStationIds]
+  );
+  const selectedGroupSet = useMemo(
+    () => new Set(selectedGroupIds),
+    [selectedGroupIds]
+  );
+
+  // 快取每個車站經過之路線清單，避免大圖滑鼠移動時重複幾何掃描
+  const passingLinesById = useMemo(() => {
+    const map = new Map<string, RailLine[]>();
+    for (const st of Object.values(stations)) {
+      map.set(st.id, getLinesPassingThroughPoint(st, paths, lines));
+    }
+    return map;
+  }, [stations, paths, lines]);
 
   // 未歸屬任何有效合併站群的獨立單站
-  const standaloneStations = Object.values(stations).filter(
-    (st) => !st.groupId || !stationGroups[st.groupId]
+  const standaloneStations = useMemo(
+    () =>
+      Object.values(stations).filter(
+        (st) => !st.groupId || !stationGroups[st.groupId]
+      ),
+    [stations, stationGroups]
   );
-  const groupList = Object.values(stationGroups);
+  const groupList = useMemo(() => Object.values(stationGroups), [stationGroups]);
 
   const groupHighlightStroke =
     selectionHighlightKind === 'merge'
@@ -303,7 +324,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
       {standaloneStations.map((st) => {
         const wx = st.x * GRID_UNIT;
         const wy = st.y * GRID_UNIT;
-        const passingLines = getLinesPassingThroughPoint(st, paths, lines);
+        const passingLines = passingLinesById.get(st.id) ?? [];
         const isSelected = selectedStationSet.has(st.id);
         const isEraseHover = hoveredEraseStationId === st.id;
 
@@ -379,6 +400,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
             {/* 群組選取／候選外暈高亮 */}
             {isGroupSelected && pill && (
               <g
+                data-export-exclude="true"
                 transform={`translate(${pill.cx}, ${pill.cy}) rotate(${pill.angleDeg})`}
                 pointerEvents="none"
               >
@@ -398,7 +420,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               </g>
             )}
             {isGroupSelected && !pill && worldBox && (
-              <g pointerEvents="none">
+              <g data-export-exclude="true" pointerEvents="none">
                 {unionEdges.map(([i, j], idx) => (
                   <line
                     key={`hl-e-${idx}`}
@@ -513,7 +535,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               members.map((st) => {
                 const wx = st.x * GRID_UNIT;
                 const wy = st.y * GRID_UNIT;
-                const passingLines = getLinesPassingThroughPoint(st, paths, lines);
+                const passingLines = passingLinesById.get(st.id) ?? [];
                 const primaryColor = passingLines[0]?.color ?? '#475569';
                 const secondaryColor = passingLines[1]?.color ?? null;
 
@@ -594,6 +616,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                 return (
                   <g
                     key={`erase-slot-${st.id}`}
+                    data-export-exclude="true"
                     transform={`translate(${wx}, ${wy})`}
                     style={{ cursor: 'pointer' }}
                     onPointerDown={

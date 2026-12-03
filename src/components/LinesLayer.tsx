@@ -238,6 +238,7 @@ const SingleLineGroup: React.FC<{
           .map((g) => (
             <path
               key={`sel-${g.pathId}`}
+              data-export-exclude="true"
               d={g.mainD}
               fill="none"
               stroke="#0E62C6"

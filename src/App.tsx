@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ExportModal } from './components/ExportModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MapCanvas } from './components/MapCanvas';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { StatusBar } from './components/StatusBar';
 import { ToolRail } from './components/ToolRail';
 import { TopBar } from './components/TopBar';
@@ -43,6 +45,8 @@ const EditorWorkspace: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<ToastNotice | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [helpModalOpen, setHelpModalOpen] = useState(false);
 
   const {
     state,
@@ -139,11 +143,13 @@ const EditorWorkspace: React.FC = () => {
     [importProject, showToast]
   );
 
+  const anyModalOpen = exportModalOpen || helpModalOpen;
+
   // 全域快捷鍵與 Alt（半格切換）／Space（畫布平移）監聽
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
-        if (!isEditableElement(e.target)) {
+        if (!isEditableElement(e.target) && !anyModalOpen) {
           e.preventDefault();
         }
         setAltPressed(true);
@@ -158,6 +164,17 @@ const EditorWorkspace: React.FC = () => {
       }
 
       if (isEditableElement(e.target)) return;
+
+      // ? 快捷鍵：切換工具與快捷鍵說明彈窗
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setExportModalOpen(false);
+        setHelpModalOpen((prev) => !prev);
+        return;
+      }
+
+      // 彈窗開啟時暫停其餘畫布編輯快捷鍵
+      if (anyModalOpen) return;
 
       // 復原／重做
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -250,6 +267,7 @@ const EditorWorkspace: React.FC = () => {
       window.removeEventListener('blur', handleWindowBlur);
     };
   }, [
+    anyModalOpen,
     undo,
     redo,
     setTool,
@@ -288,6 +306,14 @@ const EditorWorkspace: React.FC = () => {
         onNewBlank={handleNewBlank}
         onOpenJson={handleTriggerOpenJson}
         onSaveJson={handleSaveJson}
+        onOpenExport={() => {
+          setHelpModalOpen(false);
+          setExportModalOpen(true);
+        }}
+        onOpenHelp={() => {
+          setExportModalOpen(false);
+          setHelpModalOpen(true);
+        }}
       />
       <div className="workspace-body">
         <ToolRail />
@@ -298,6 +324,16 @@ const EditorWorkspace: React.FC = () => {
         <InspectorPanel />
       </div>
       <StatusBar />
+
+      <ExportModal
+        open={exportModalOpen}
+        onClose={() => setExportModalOpen(false)}
+        onNotify={showToast}
+      />
+      <ShortcutsModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
+      />
 
       {toast && (
         <div

@@ -2050,13 +2050,17 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">空白鍵 / 右鍵</span>
                 <span>刪除選中元素</span>
                 <span className="kbd">Delete</span>
+                <span>儲存專案檔 (.json)</span>
+                <span className="kbd">Ctrl+S</span>
                 <span>復原 / 重做</span>
                 <span className="kbd">Ctrl+Z / Y</span>
+                <span>完整工具與快捷鍵說明</span>
+                <span className="kbd">?</span>
               </div>
             </section>
 
             <div className="stage-note">
-              階段 6 已完成：獨立站名顯示系統（橫排／逐字直排／±45° 斜排、主副雙語、WCAG 自動對比路線編號徽章、4 款純向量附屬圖示、文字 Halo 與畫布拖曳微調）與 4 套一鍵風格預設集；下一步（階段 7）將實作專案自動暫存、JSON 存讀檔與無損 SVG／高解析 PNG 匯出！
+              RailPainter V1 完整版就緒：涵蓋 8 方位智慧拉線與道岔、7 種車站、雙連／多連合併站、5 種轉乘框、專業站名排版引擎、4 套一鍵風格、自動暫存與 JSON 存讀檔，以及無損 .SVG／1x～4x 高解析 .PNG 匯出。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

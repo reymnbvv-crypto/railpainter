@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import type {
   LabelAnchor,
   LabelAuxIcon,
@@ -594,88 +594,101 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
   selectedFrameIds,
   onLabelPointerDown,
 }) => {
-  const selectedStationSet = new Set(selectedStationIds);
-  const selectedGroupSet = new Set(selectedGroupIds);
-  const selectedFrameSet = new Set(selectedFrameIds);
-  const { hiddenStationIds, hiddenGroupIds } = getHiddenLabelIdsByFrames(
-    transferFrames,
-    stationGroups
-  );
+  const items = useMemo(() => {
+    const selectedStationSet = new Set(selectedStationIds);
+    const selectedGroupSet = new Set(selectedGroupIds);
+    const selectedFrameSet = new Set(selectedFrameIds);
+    const { hiddenStationIds, hiddenGroupIds } = getHiddenLabelIdsByFrames(
+      transferFrames,
+      stationGroups
+    );
 
-  const items: LabelRenderItem[] = [];
+    const list: LabelRenderItem[] = [];
 
-  // 1) 獨立單站標籤（未屬於合併站群，且未被共名轉乘框涵蓋）
-  for (const st of Object.values(stations)) {
-    if (st.groupId && stationGroups[st.groupId]) continue;
-    if (hiddenStationIds.has(st.id)) continue;
-    if (!st.label.visible || !st.label.name.trim()) continue;
+    // 1) 獨立單站標籤（未屬於合併站群，且未被共名轉乘框涵蓋）
+    for (const st of Object.values(stations)) {
+      if (st.groupId && stationGroups[st.groupId]) continue;
+      if (hiddenStationIds.has(st.id)) continue;
+      if (!st.label.visible || !st.label.name.trim()) continue;
 
-    const r =
-      st.style === 'minor'
-        ? GRID_UNIT * 0.3
-        : st.role === 'terminus'
-          ? GRID_UNIT * 0.5
-          : GRID_UNIT * 0.46;
-    const wx = st.x * GRID_UNIT;
-    const wy = st.y * GRID_UNIT;
+      const r =
+        st.style === 'minor'
+          ? GRID_UNIT * 0.3
+          : st.role === 'terminus'
+            ? GRID_UNIT * 0.5
+            : GRID_UNIT * 0.46;
+      const wx = st.x * GRID_UNIT;
+      const wy = st.y * GRID_UNIT;
 
-    items.push({
-      kind: 'station',
-      entityId: st.id,
-      label: st.label,
-      worldBox: { minX: wx - r, maxX: wx + r, minY: wy - r, maxY: wy + r },
-      badges: resolveLineBadges([st], paths, lines),
-      emphasize: st.role === 'terminus',
-      isSelected: selectedStationSet.has(st.id),
-    });
-  }
-
-  // 2) 合併車站（StationGroup）共用標籤（未被共名轉乘框涵蓋）
-  for (const group of Object.values(stationGroups)) {
-    if (hiddenGroupIds.has(group.id)) continue;
-    if (!group.label.visible || !group.label.name.trim()) continue;
-
-    const members = getStationGroupMembers(group, stations);
-    const bounds = getPointsBounds(members);
-    if (!bounds) continue;
-
-    const halfOuter = GROUP_OUTER_DIAMETER / 2;
-    items.push({
-      kind: 'group',
-      entityId: group.id,
-      label: group.label,
-      worldBox: {
-        minX: bounds.minX * GRID_UNIT - halfOuter,
-        maxX: bounds.maxX * GRID_UNIT + halfOuter,
-        minY: bounds.minY * GRID_UNIT - halfOuter,
-        maxY: bounds.maxY * GRID_UNIT + halfOuter,
-      },
-      badges: resolveLineBadges(members, paths, lines),
-      emphasize: true,
-      isSelected: selectedGroupSet.has(group.id),
-    });
-  }
-
-  // 3) 共名轉乘框（sharedLabel: true）統一標籤
-  for (const frame of Object.values(transferFrames)) {
-    if (!frame.sharedLabel || !frame.label?.visible || !frame.label.name.trim()) {
-      continue;
+      list.push({
+        kind: 'station',
+        entityId: st.id,
+        label: st.label,
+        worldBox: { minX: wx - r, maxX: wx + r, minY: wy - r, maxY: wy + r },
+        badges: resolveLineBadges([st], paths, lines),
+        emphasize: st.role === 'terminus',
+        isSelected: selectedStationSet.has(st.id),
+      });
     }
-    const box = computeTransferFrameWorldBounds(frame, stations, stationGroups);
-    if (!box) continue;
-    const targets = getTransferFrameTargetsData(frame, stations, stationGroups);
-    const allMembers = targets.flatMap((t) => t.memberStations);
 
-    items.push({
-      kind: 'transfer-frame',
-      entityId: frame.id,
-      label: frame.label,
-      worldBox: box,
-      badges: resolveLineBadges(allMembers, paths, lines),
-      emphasize: true,
-      isSelected: selectedFrameSet.has(frame.id),
-    });
-  }
+    // 2) 合併車站（StationGroup）共用標籤（未被共名轉乘框涵蓋）
+    for (const group of Object.values(stationGroups)) {
+      if (hiddenGroupIds.has(group.id)) continue;
+      if (!group.label.visible || !group.label.name.trim()) continue;
+
+      const members = getStationGroupMembers(group, stations);
+      const bounds = getPointsBounds(members);
+      if (!bounds) continue;
+
+      const halfOuter = GROUP_OUTER_DIAMETER / 2;
+      list.push({
+        kind: 'group',
+        entityId: group.id,
+        label: group.label,
+        worldBox: {
+          minX: bounds.minX * GRID_UNIT - halfOuter,
+          maxX: bounds.maxX * GRID_UNIT + halfOuter,
+          minY: bounds.minY * GRID_UNIT - halfOuter,
+          maxY: bounds.maxY * GRID_UNIT + halfOuter,
+        },
+        badges: resolveLineBadges(members, paths, lines),
+        emphasize: true,
+        isSelected: selectedGroupSet.has(group.id),
+      });
+    }
+
+    // 3) 共名轉乘框（sharedLabel: true）統一標籤
+    for (const frame of Object.values(transferFrames)) {
+      if (!frame.sharedLabel || !frame.label?.visible || !frame.label.name.trim()) {
+        continue;
+      }
+      const box = computeTransferFrameWorldBounds(frame, stations, stationGroups);
+      if (!box) continue;
+      const targets = getTransferFrameTargetsData(frame, stations, stationGroups);
+      const allMembers = targets.flatMap((t) => t.memberStations);
+
+      list.push({
+        kind: 'transfer-frame',
+        entityId: frame.id,
+        label: frame.label,
+        worldBox: box,
+        badges: resolveLineBadges(allMembers, paths, lines),
+        emphasize: true,
+        isSelected: selectedFrameSet.has(frame.id),
+      });
+    }
+
+    return list;
+  }, [
+    stations,
+    stationGroups,
+    transferFrames,
+    paths,
+    lines,
+    selectedStationIds,
+    selectedGroupIds,
+    selectedFrameIds,
+  ]);
 
   return (
     <g
@@ -748,6 +761,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
             {/* 選取且已手動拖曳偏移時顯示輕巧定位原點指示點 */}
             {item.isSelected && hasOffset && (
               <circle
+                data-export-exclude="true"
                 cx={0}
                 cy={0}
                 r={2.5}

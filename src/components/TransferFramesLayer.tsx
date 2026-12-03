@@ -151,6 +151,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                         />
                         {/* 寬命中熱區 */}
                         <line
+                          data-export-exclude="true"
                           x1={x1}
                           y1={y1}
                           x2={x2}
@@ -195,6 +196,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                         />
                         {/* 寬命中熱區 */}
                         <line
+                          data-export-exclude="true"
                           x1={x1}
                           y1={y1}
                           x2={x2}
@@ -234,6 +236,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                 {/* 選取或橡皮擦懸停外暈 */}
                 {(isSelected || isEraseHover) && (
                   <rect
+                    data-export-exclude="true"
                     x={box.minX - 4}
                     y={box.minY - 4}
                     width={box.width + 8}
@@ -288,6 +291,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
 
                 {/* 僅限框線邊緣之透明寬命中區（絕不阻擋內部車站與線路點擊） */}
                 <rect
+                  data-export-exclude="true"
                   x={box.minX}
                   y={box.minY}
                   width={box.width}
@@ -303,7 +307,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
 
             {/* 通道類轉乘框之選取與橡皮擦懸停高亮 */}
             {isConnectorStyle && (isSelected || isEraseHover) && (
-              <g pointerEvents="none">
+              <g data-export-exclude="true" pointerEvents="none">
                 {edges.map(([i, j], idx) => (
                   <line
                     key={`conn-hl-${idx}`}

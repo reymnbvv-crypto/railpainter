@@ -1,11 +1,13 @@
 import React from 'react';
 import {
   Crosshair,
+  Download,
   EyeOff,
   FilePlus2,
   FolderOpen,
   Grid3x3,
   Grip,
+  HelpCircle,
   Magnet,
   Redo2,
   Save,
@@ -23,6 +25,8 @@ interface TopBarProps {
   onNewBlank: () => void;
   onOpenJson: () => void;
   onSaveJson: () => void;
+  onOpenExport: () => void;
+  onOpenHelp: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -32,6 +36,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNewBlank,
   onOpenJson,
   onSaveJson,
+  onOpenExport,
+  onOpenHelp,
 }) => {
   const {
     state,
@@ -227,6 +233,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Save size={15} />
           <span className="btn-label-hide-md">儲存</span>
         </button>
+        <button
+          id="btn-open-export"
+          type="button"
+          className="icon-btn is-primary-export"
+          onClick={onOpenExport}
+          title="匯出圖片與向量檔（.SVG / .PNG）"
+          aria-label="匯出圖片與向量檔"
+        >
+          <Download size={15} />
+          <span>匯出</span>
+        </button>
 
         <div className="toolbar-divider" />
 
@@ -263,6 +280,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Crosshair size={15} />
           <span className="btn-label-hide-lg">置中</span>
+        </button>
+
+        <div className="toolbar-divider" />
+
+        <button
+          id="btn-open-help"
+          type="button"
+          className="icon-btn"
+          onClick={onOpenHelp}
+          title="工具與快捷鍵說明 (?)"
+          aria-label="工具與快捷鍵說明"
+        >
+          <HelpCircle size={16} />
         </button>
       </div>
     </header>
