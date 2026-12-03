@@ -1,5 +1,9 @@
 import React, { useMemo } from 'react';
 import type { MapSettings, RailLine, RailPath } from '../types/map';
+import type {
+  CrossingRenderPlan,
+  FlatOverpassPatch,
+} from '../utils/crossingGeometry';
 import { GRID_UNIT } from '../utils/grid';
 import {
   compileLinePaths,
@@ -11,6 +15,7 @@ interface LinesLayerProps {
   lines: Record<string, RailLine>;
   paths: Record<string, RailPath>;
   settings: MapSettings;
+  crossingPlan?: CrossingRenderPlan;
   selectedPathIds?: string[];
   onPathPointerDown?: (
     pathId: string,
@@ -441,14 +446,111 @@ const SingleLineGroup: React.FC<{
   );
 };
 
+/** 渲染平交反轉過橋之局部上層路線補丁（純向量，尊重單點自訂高低順序） */
+const FlatOverpassPatchStroke: React.FC<{ patch: FlatOverpassPatch }> = ({
+  patch,
+}) => {
+  const { line, override, d } = patch;
+  if (!d) return null;
+  const style = override?.style ?? line.style;
+  const widthScale = override?.width ?? line.width;
+  const color = override?.color ?? line.color;
+  const secondaryColor = override?.secondaryColor ?? line.secondaryColor;
+  const strokePx = widthScale * GRID_UNIT;
+
+  if (style === 'solid') {
+    return (
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={strokePx}
+        strokeLinejoin="round"
+        strokeLinecap="butt"
+      />
+    );
+  }
+  if (style === 'dashed') {
+    const dashLen = Math.max(10, line.stripeLength * GRID_UNIT * 0.65);
+    const gapLen = Math.max(7, dashLen * 0.6);
+    return (
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={strokePx}
+        strokeLinejoin="round"
+        strokeLinecap="butt"
+        strokeDasharray={`${dashLen} ${gapLen}`}
+      />
+    );
+  }
+  if (style === 'hollow') {
+    const innerPx = Math.max(4, strokePx * 0.54);
+    return (
+      <g>
+        <path
+          d={d}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokePx}
+          strokeLinejoin="round"
+          strokeLinecap="butt"
+        />
+        <path
+          d={d}
+          fill="none"
+          stroke="#FFFFFF"
+          strokeWidth={innerPx}
+          strokeLinejoin="round"
+          strokeLinecap="butt"
+        />
+      </g>
+    );
+  }
+  const { innerWidth } = getStripedMetrics(strokePx);
+  const segPx = Math.max(12, line.stripeLength * GRID_UNIT);
+  return (
+    <g>
+      <path
+        d={d}
+        fill="none"
+        stroke={line.outlineColor}
+        strokeWidth={strokePx}
+        strokeLinejoin="round"
+        strokeLinecap="butt"
+      />
+      <path
+        d={d}
+        fill="none"
+        stroke={secondaryColor}
+        strokeWidth={innerWidth}
+        strokeLinejoin="round"
+        strokeLinecap="butt"
+      />
+      <path
+        d={d}
+        fill="none"
+        stroke={color}
+        strokeWidth={innerWidth}
+        strokeLinejoin="round"
+        strokeLinecap="butt"
+        strokeDasharray={`${segPx} ${segPx}`}
+      />
+    </g>
+  );
+};
+
 export const LinesLayer: React.FC<LinesLayerProps> = ({
   lines,
   paths,
   settings,
+  crossingPlan,
   selectedPathIds = [],
   onPathPointerDown,
 }) => {
   const selectedSet = useMemo(() => new Set(selectedPathIds), [selectedPathIds]);
+  const cutMap = crossingPlan?.cutMap;
 
   const renderedGroups = useMemo(() => {
     const visibleLines = Object.values(lines)
@@ -467,11 +569,14 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
       const linePaths = pathsByLine.get(line.id) ?? [];
       const compiledList =
         linePaths.length > 0
-          ? compileLinePaths(linePaths, settings.cornerRadius)
+          ? compileLinePaths(linePaths, settings.cornerRadius, cutMap)
           : [];
       return { line, compiledList };
     });
-  }, [lines, paths, settings.cornerRadius]);
+  }, [lines, paths, settings.cornerRadius, cutMap]);
+
+  const flatPatches = crossingPlan?.flatPatches ?? [];
+  const bridgeWings = crossingPlan?.bridgeWings ?? [];
 
   return (
     <g id="layer-lines">
@@ -487,6 +592,33 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
           />
         ) : null
       )}
+
+      {(flatPatches.length > 0 || bridgeWings.length > 0) && (
+        <g data-sublayer="crossings-fg" pointerEvents="none">
+          {flatPatches.map((patch, idx) => (
+            <FlatOverpassPatchStroke
+              key={`flat-${patch.crossingKey}-${idx}`}
+              patch={patch}
+            />
+          ))}
+          {bridgeWings.map((wing) => (
+            <g key={`wing-${wing.crossingKey}`}>
+              {wing.pathsD.map((d, idx) => (
+                <path
+                  key={`wing-s-${idx}`}
+                  d={d}
+                  fill="none"
+                  stroke={wing.color}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+            </g>
+          ))}
+        </g>
+      )}
     </g>
   );
 };
+

@@ -17,6 +17,7 @@ const TOOL_HOTKEYS: Record<string, EditorTool> = {
   v: 'select',
   l: 'draw-line',
   s: 'station',
+  o: 'crossing',
   x: 'delete-span',
   e: 'eraser',
   m: 'merge',

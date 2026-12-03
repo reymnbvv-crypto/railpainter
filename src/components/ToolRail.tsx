@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowUpDown,
   CircleDot,
   Combine,
   Eraser,
@@ -40,6 +41,13 @@ const TOOL_ITEMS: ToolItem[] = [
     label: '放置車站（1×1）',
     shortcut: 'S',
     icon: <CircleDot size={18} />,
+    group: 'primary',
+  },
+  {
+    id: 'crossing',
+    label: '無站交會立體交叉（點擊反轉高低）',
+    shortcut: 'O',
+    icon: <ArrowUpDown size={18} />,
     group: 'primary',
   },
   {

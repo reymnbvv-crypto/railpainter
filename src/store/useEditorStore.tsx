@@ -25,6 +25,7 @@ import {
   saveAutosavedProject,
 } from '../utils/projectStorage';
 import type {
+  CrossingOverride,
   EditorTool,
   GridPoint,
   GridSnapStep,
@@ -43,6 +44,7 @@ import type {
   TransferFrameType,
   Viewport,
 } from '../types/map';
+import { computeCycledCrossingOrder } from '../utils/crossingGeometry';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
 import {
   applyCreateTransferFrame,
@@ -79,7 +81,21 @@ const EMPTY_SELECTION: SelectionState = {
   stationIds: [],
   groupIds: [],
   transferFrameIds: [],
+  crossingKey: null,
 };
+
+function pruneCrossingOverridesByPaths(
+  overrides: Record<string, CrossingOverride>,
+  paths: Record<string, RailPath>
+): Record<string, CrossingOverride> {
+  const next: Record<string, CrossingOverride> = {};
+  for (const [key, ov] of Object.entries(overrides)) {
+    const keyParts = key.split('|');
+    const valid = keyParts.every((pid) => Boolean(paths[pid.split(':')[0]]));
+    if (valid) next[key] = ov;
+  }
+  return next;
+}
 
 interface EditorState {
   project: ProjectData;
@@ -473,6 +489,8 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         };
       } else if (action.tool !== 'select') {
         nextSelection = EMPTY_SELECTION;
+      } else if (state.selection.crossingKey) {
+        nextSelection = { ...state.selection, crossingKey: null };
       }
       return { ...state, activeTool: action.tool, selection: nextSelection };
     }
@@ -636,6 +654,19 @@ export interface EditorContextValue {
     recordHistory?: boolean
   ) => void;
   deleteTransferFrame: (frameId: string) => void;
+  /** 立體交叉：點擊循環翻轉交會點上下順序（2 線互換、3+ 線輪流置頂） */
+  cycleCrossingOrder: (crossingKey: string, currentOrder: string[]) => void;
+  /** 立體交叉：更新單一交會點之高低順序、樣式或縫隙覆寫 */
+  updateCrossingOverride: (
+    crossingKey: string,
+    patch: Partial<Omit<CrossingOverride, 'key'>>,
+    fallbackOrder: string[],
+    recordHistory?: boolean
+  ) => void;
+  /** 立體交叉：清除單一交會點覆寫，恢復依路線 zIndex 與全域樣式 */
+  resetCrossingOverride: (crossingKey: string) => void;
+  /** 立體交叉：重設全圖所有自訂交會覆寫 */
+  resetAllCrossingOverrides: () => void;
   /** 一鍵套用地圖風格預設集 */
   applyThemePreset: (preset: MapThemePreset) => void;
   /** 載入外部驗證後的專案資料（支援 Ctrl+Z 復原） */
@@ -882,6 +913,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...prev,
           lines: nextLines,
           paths: nextPaths,
+          crossingOverrides: pruneCrossingOverridesByPaths(
+            prev.crossingOverrides,
+            nextPaths
+          ),
           ...(stationsChanged ? { stations: nextStations } : {}),
         };
       },
@@ -1004,7 +1039,16 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     dispatch({
       type: 'COMMIT_PROJECT',
       nextSelection: EMPTY_SELECTION,
-      updater: (prev) => applyDeletePath(prev, pathId),
+      updater: (prev) => {
+        const next = applyDeletePath(prev, pathId);
+        return {
+          ...next,
+          crossingOverrides: pruneCrossingOverridesByPaths(
+            next.crossingOverrides,
+            next.paths
+          ),
+        };
+      },
     });
   }, []);
 
@@ -1462,6 +1506,103 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const cycleCrossingOrder = useCallback(
+    (crossingKey: string, currentOrder: string[]) => {
+      if (currentOrder.length < 2) return;
+      const nextOrder = computeCycledCrossingOrder(currentOrder);
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        nextSelection: {
+          ...EMPTY_SELECTION,
+          crossingKey,
+        },
+        updater: (prev) => {
+          const existing = prev.crossingOverrides[crossingKey];
+          return {
+            ...prev,
+            crossingOverrides: {
+              ...prev.crossingOverrides,
+              [crossingKey]: {
+                ...(existing ?? { key: crossingKey, order: currentOrder }),
+                key: crossingKey,
+                order: nextOrder,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const updateCrossingOverride = useCallback(
+    (
+      crossingKey: string,
+      patch: Partial<Omit<CrossingOverride, 'key'>>,
+      fallbackOrder: string[],
+      recordHistory = true
+    ) => {
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const existing = prev.crossingOverrides[crossingKey];
+        const merged: CrossingOverride = {
+          key: crossingKey,
+          order: patch.order ?? existing?.order ?? fallbackOrder,
+          ...(existing?.style ? { style: existing.style } : {}),
+          ...(existing?.gap !== undefined ? { gap: existing.gap } : {}),
+        };
+        if ('style' in patch) {
+          if (patch.style) merged.style = patch.style;
+          else delete merged.style;
+        }
+        if ('gap' in patch) {
+          if (patch.gap !== undefined) merged.gap = patch.gap;
+          else delete merged.gap;
+        }
+        return {
+          ...prev,
+          crossingOverrides: {
+            ...prev.crossingOverrides,
+            [crossingKey]: merged,
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const resetCrossingOverride = useCallback((crossingKey: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        if (!prev.crossingOverrides[crossingKey]) return prev;
+        const next = { ...prev.crossingOverrides };
+        delete next[crossingKey];
+        return {
+          ...prev,
+          crossingOverrides: next,
+        };
+      },
+    });
+  }, []);
+
+  const resetAllCrossingOverrides = useCallback(() => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        if (Object.keys(prev.crossingOverrides).length === 0) return prev;
+        return {
+          ...prev,
+          crossingOverrides: {},
+        };
+      },
+    });
+  }, []);
+
   const applyThemePreset = useCallback((preset: MapThemePreset) => {
     dispatch({ type: 'APPLY_THEME_PRESET', preset });
   }, []);
@@ -1486,6 +1627,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         stations: createShowcaseStations(),
         stationGroups: createShowcaseStationGroups(),
         transferFrames: createShowcaseTransferFrames(),
+        crossingOverrides: {},
       }),
     });
   }, []);
@@ -1500,6 +1642,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         stations: {},
         stationGroups: {},
         transferFrames: {},
+        crossingOverrides: {},
       }),
     });
   }, []);
@@ -1602,6 +1745,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrame,
       updateTransferFrameLabel,
       deleteTransferFrame,
+      cycleCrossingOrder,
+      updateCrossingOverride,
+      resetCrossingOverride,
+      resetAllCrossingOverrides,
       applyThemePreset,
       importProject,
       newBlankProject,
@@ -1664,6 +1811,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateTransferFrame,
       updateTransferFrameLabel,
       deleteTransferFrame,
+      cycleCrossingOrder,
+      updateCrossingOverride,
+      resetCrossingOverride,
+      resetAllCrossingOverrides,
       applyThemePreset,
       importProject,
       newBlankProject,

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Combine,
   Compass,
   Copy,
@@ -23,6 +24,7 @@ import {
 } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type {
+  CrossingVisualStyle,
   GlobalTriState,
   JunctionTurnMode,
   LabelAnchor,
@@ -38,6 +40,7 @@ import type {
   StationVisualStyle,
   TransferFrameType,
 } from '../types/map';
+import { detectNonStationCrossings } from '../utils/crossingGeometry';
 import {
   getContrastTextColor,
   getStationGroupMembers,
@@ -466,10 +469,21 @@ const LabelEditorControls: React.FC<{
   );
 };
 
+const CROSSING_STYLE_OPTIONS: {
+  value: CrossingVisualStyle;
+  label: string;
+}[] = [
+  { value: 'gap', label: '斷開縫隙' },
+  { value: 'wings', label: '高架橋翼線' },
+  { value: 'flat', label: '平交融合' },
+];
+
 export const InspectorPanel: React.FC = () => {
   const {
     state,
+    setTool,
     setActiveLineId,
+    setSelection,
     updateSettings,
     addLine,
     updateLine,
@@ -496,6 +510,10 @@ export const InspectorPanel: React.FC = () => {
     updateTransferFrame,
     updateTransferFrameLabel,
     deleteTransferFrame,
+    cycleCrossingOrder,
+    updateCrossingOverride,
+    resetCrossingOverride,
+    resetAllCrossingOverrides,
     applyThemePreset,
     clearSelection,
     loadShowcase,
@@ -505,11 +523,44 @@ export const InspectorPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'lines' | 'layout' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
 
-  const { settings, lines, paths, stations, stationGroups, transferFrames } =
-    state.project;
+  const {
+    settings,
+    lines,
+    paths,
+    stations,
+    stationGroups,
+    transferFrames,
+    crossingOverrides,
+  } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
+
+  const detectedCrossings = useMemo(
+    () =>
+      detectNonStationCrossings(
+        lines,
+        paths,
+        stations,
+        settings,
+        crossingOverrides
+      ),
+    [lines, paths, stations, settings, crossingOverrides]
+  );
+
+  const selectedCrossing = useMemo(
+    () =>
+      state.selection.crossingKey
+        ? detectedCrossings.find((c) => c.key === state.selection.crossingKey) ??
+          null
+        : null,
+    [detectedCrossings, state.selection.crossingKey]
+  );
+
+  const customCrossingCount = useMemo(
+    () => detectedCrossings.filter((c) => c.hasCustomOverride).length,
+    [detectedCrossings]
+  );
 
   const isMultiToolActive =
     state.activeTool === 'merge' || state.activeTool === 'transfer-frame';
@@ -671,6 +722,311 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
+            {/* 0O. 無站交會立體交叉工具 (O) 專屬操作卡片 */}
+            {(state.activeTool === 'crossing' || selectedCrossing) && (
+              <section className="panel-section context-card is-amber-card">
+                <div className="panel-heading">
+                  <span>
+                    立體交叉高低（O）· {detectedCrossings.length} 處無站交會
+                  </span>
+                  {selectedCrossing?.hasCustomOverride && (
+                    <button
+                      type="button"
+                      className="link-reset-btn"
+                      onClick={() => resetCrossingOverride(selectedCrossing.key)}
+                    >
+                      恢復預設
+                    </button>
+                  )}
+                </div>
+
+                {!settings.showCrossings && (
+                  <div className="global-override-banner">
+                    全域「無站交會立體交叉」目前已關閉。
+                    <button
+                      type="button"
+                      className="link-reset-btn"
+                      style={{ marginLeft: 6 }}
+                      onClick={() => updateSettings({ showCrossings: true }, true)}
+                    >
+                      立即開啟
+                    </button>
+                  </div>
+                )}
+
+                {selectedCrossing ? (
+                  <>
+                    <div className="field-row">
+                      <span className="field-label">
+                        交會座標 ({selectedCrossing.gridPos.x},{' '}
+                        {selectedCrossing.gridPos.y})
+                      </span>
+                      <button
+                        id="btn-flip-selected-crossing"
+                        type="button"
+                        className="mini-action-btn"
+                        onClick={() =>
+                          cycleCrossingOrder(
+                            selectedCrossing.key,
+                            selectedCrossing.order
+                          )
+                        }
+                      >
+                        <ArrowUpDown size={12} />
+                        <span>
+                          {selectedCrossing.participants.length === 2
+                            ? '上下互換'
+                            : '輪流置頂'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* 由上到下層級清單（支援 2 線與 3+ 線任意排定高低） */}
+                    <div className="stacked-field">
+                      <span>交會高度順序（由上層到下層）</span>
+                      <div className="crossing-order-list">
+                        {[...selectedCrossing.participants]
+                          .reverse()
+                          .map((part, displayIdx, dispArr) => {
+                            const line = lines[part.lineId];
+                            const isTop = displayIdx === 0;
+                            const isBottom = displayIdx === dispArr.length - 1;
+                            const movePart = (dir: 'up' | 'down') => {
+                              const swapIdx =
+                                dir === 'up' ? displayIdx - 1 : displayIdx + 1;
+                              if (swapIdx < 0 || swapIdx >= dispArr.length) return;
+                              const nextDisp = [...dispArr];
+                              [nextDisp[displayIdx], nextDisp[swapIdx]] = [
+                                nextDisp[swapIdx],
+                                nextDisp[displayIdx],
+                              ];
+                              const nextOrder = nextDisp
+                                .reverse()
+                                .map((p) => p.participantId);
+                              updateCrossingOverride(
+                                selectedCrossing.key,
+                                { order: nextOrder },
+                                selectedCrossing.order,
+                                true
+                              );
+                            };
+                            return (
+                              <div
+                                key={part.participantId}
+                                className="crossing-order-row"
+                              >
+                                <div className="crossing-order-info">
+                                  <span
+                                    className="crossing-dot"
+                                    style={{
+                                      backgroundColor: line?.color ?? '#64748B',
+                                    }}
+                                  />
+                                  <span
+                                    style={{
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {line?.name ?? part.lineId}
+                                  </span>
+                                  <span
+                                    className={`crossing-layer-tag ${
+                                      isTop ? 'is-top' : ''
+                                    }`}
+                                  >
+                                    {isTop ? '最上層' : isBottom ? '最下層' : '中層'}
+                                  </span>
+                                </div>
+                                <div className="line-row-actions">
+                                  <button
+                                    type="button"
+                                    className="row-icon-btn"
+                                    title="移至較上層"
+                                    disabled={isTop}
+                                    onClick={() => movePart('up')}
+                                  >
+                                    <ArrowUp size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="row-icon-btn"
+                                    title="移至較下層"
+                                    disabled={isBottom}
+                                    onClick={() => movePart('down')}
+                                  >
+                                    <ArrowDown size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+
+                    {/* 單點視覺樣式覆寫 */}
+                    <div className="stacked-field">
+                      <span>此交會點表現樣式</span>
+                      <div className="chip-row">
+                        <button
+                          type="button"
+                          className={`mini-chip ${
+                            !selectedCrossing.override?.style ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            updateCrossingOverride(
+                              selectedCrossing.key,
+                              { style: undefined },
+                              selectedCrossing.order,
+                              true
+                            )
+                          }
+                        >
+                          跟隨全域
+                        </button>
+                        {CROSSING_STYLE_OPTIONS.map((opt) => (
+                          <button
+                            key={`xing-st-${opt.value}`}
+                            type="button"
+                            className={`mini-chip ${
+                              selectedCrossing.override?.style === opt.value
+                                ? 'is-active'
+                                : ''
+                            }`}
+                            onClick={() =>
+                              updateCrossingOverride(
+                                selectedCrossing.key,
+                                { style: opt.value },
+                                selectedCrossing.order,
+                                true
+                              )
+                            }
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 單點縫隙寬度微調（非平交模式時顯示） */}
+                    {selectedCrossing.effectiveStyle !== 'flat' && (
+                      <div className="field-row">
+                        <span className="field-label">
+                          斷開縫隙（格）
+                          {selectedCrossing.override?.gap !== undefined && (
+                            <button
+                              type="button"
+                              className="link-reset-btn"
+                              style={{ marginLeft: 5 }}
+                              onClick={() =>
+                                updateCrossingOverride(
+                                  selectedCrossing.key,
+                                  { gap: undefined },
+                                  selectedCrossing.order,
+                                  true
+                                )
+                              }
+                            >
+                              預設
+                            </button>
+                          )}
+                        </span>
+                        <div className="range-group">
+                          <input
+                            type="range"
+                            min={0.08}
+                            max={0.45}
+                            step={0.02}
+                            value={selectedCrossing.effectiveGap}
+                            onChange={(e) =>
+                              updateCrossingOverride(
+                                selectedCrossing.key,
+                                { gap: parseFloat(e.target.value) },
+                                selectedCrossing.order,
+                                false
+                              )
+                            }
+                          />
+                          <span className="mono-val">
+                            {selectedCrossing.effectiveGap.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="micro-tip">
+                    點選畫布上的 ⇅ 交會標記可立即反轉上下層（右鍵僅選取），或從下方清單點選交會點微調：
+                  </div>
+                )}
+
+                {detectedCrossings.length > 0 && (
+                  <div className="crossing-list">
+                    {detectedCrossings.map((c) => {
+                      const isActive = selectedCrossing?.key === c.key;
+                      const topPart = c.participants[c.participants.length - 1];
+                      const bottomPart = c.participants[0];
+                      const topLine = lines[topPart.lineId];
+                      const bottomLine = lines[bottomPart.lineId];
+                      return (
+                        <button
+                          key={`list-${c.key}`}
+                          type="button"
+                          className={`crossing-list-item ${
+                            isActive ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            setSelection({
+                              pathIds: [],
+                              selectedSegmentIndex: null,
+                              stationIds: [],
+                              groupIds: [],
+                              transferFrameIds: [],
+                              crossingKey: c.key,
+                            })
+                          }
+                        >
+                          <div className="crossing-order-info">
+                            <span className="crossing-dots">
+                              <span
+                                className="crossing-dot"
+                                style={{
+                                  backgroundColor: topLine?.color ?? '#64748B',
+                                }}
+                              />
+                              <span
+                                className="crossing-dot"
+                                style={{
+                                  backgroundColor: bottomLine?.color ?? '#64748B',
+                                }}
+                              />
+                            </span>
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {topLine?.code || topLine?.name} 上 ✕{' '}
+                              {bottomLine?.code || bottomLine?.name} 下
+                              {c.participants.length > 2
+                                ? ` (+${c.participants.length - 2})`
+                                : ''}
+                            </span>
+                          </div>
+                          <span className="mono-val">
+                            {c.hasCustomOverride ? '自訂' : '預設'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* 0M. 合併車站工具 (M) 專屬操作卡片 */}
             {state.activeTool === 'merge' && (
               <section className="panel-section context-card is-teal-card">
@@ -2137,25 +2493,122 @@ export const InspectorPanel: React.FC = () => {
           </>
         ) : activeTab === 'layout' ? (
           <>
-            {/* 底圖與圖例分頁（V2B～2E 各模組專屬操作區） */}
+            {/* 無站交會立體交叉全域控制卡片（Phase 2B） */}
             <section className="panel-section">
               <div className="panel-heading">
-                <span>底圖、立體交叉與版面圖例</span>
+                <span>無站交會立體交叉（高低關係）</span>
+                <span className="tab-count">{detectedCrossings.length}</span>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">自動顯示立體交叉斷開</span>
+                <button
+                  id="toggle-show-crossings"
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.showCrossings}
+                  className={`toggle-switch ${
+                    settings.showCrossings ? 'is-on' : ''
+                  }`}
+                  onClick={() =>
+                    updateSettings(
+                      { showCrossings: !settings.showCrossings },
+                      true
+                    )
+                  }
+                />
+              </div>
+
+              <div className="stacked-field">
+                <span>預設交叉視覺樣式</span>
+                <div className="chip-row">
+                  <button
+                    id="btn-crossing-default-gap"
+                    type="button"
+                    className={`mini-chip ${
+                      settings.defaultCrossingStyle === 'gap' ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      updateSettings({ defaultCrossingStyle: 'gap' }, true)
+                    }
+                  >
+                    乾淨斷開縫隙
+                  </button>
+                  <button
+                    id="btn-crossing-default-wings"
+                    type="button"
+                    className={`mini-chip ${
+                      settings.defaultCrossingStyle === 'wings' ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      updateSettings({ defaultCrossingStyle: 'wings' }, true)
+                    }
+                  >
+                    高架橋翼線
+                  </button>
+                </div>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">預設斷開縫隙（格）</span>
+                <div className="range-group">
+                  <input
+                    id="input-crossing-gap"
+                    type="range"
+                    min={0.08}
+                    max={0.45}
+                    step={0.02}
+                    value={settings.crossingGap}
+                    onChange={(e) =>
+                      updateSettings(
+                        { crossingGap: parseFloat(e.target.value) },
+                        false
+                      )
+                    }
+                  />
+                  <span className="mono-val">
+                    {settings.crossingGap.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="demo-actions-row">
+                <button
+                  id="btn-open-crossing-tool"
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    setTool('crossing');
+                    setActiveTab('lines');
+                  }}
+                >
+                  <ArrowUpDown size={13} />
+                  <span>切換立體交叉工具 (O)</span>
+                </button>
+                {customCrossingCount > 0 && (
+                  <button
+                    id="btn-reset-all-crossings"
+                    type="button"
+                    className="secondary-btn"
+                    onClick={resetAllCrossingOverrides}
+                  >
+                    <span>重設 {customCrossingCount} 處自訂</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="micro-tip">
+                凡兩條路線交叉且無車站處自動顯示高低斷開（置站即自動消失）；按 O 點一下交會點 ⇅ 標記即可個別反轉誰上誰下，完全透出底圖與網格。
+              </div>
+            </section>
+
+            {/* 後續階段預告（2C～2E） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>後續版面與環境模組</span>
                 <span className="tab-count">V2</span>
               </div>
-              <div className="micro-tip" style={{ marginBottom: 10 }}>
-                此分頁整合第二階段（V2）的地圖環境、立體交叉與版面設定，將依階段陸續啟用：
-              </div>
               <div className="v2-roadmap-list">
-                <div className="v2-roadmap-item">
-                  <div className="v2-roadmap-head">
-                    <span>無站交會立體交叉（工具 O）</span>
-                    <span className="v2-roadmap-badge">2B</span>
-                  </div>
-                  <div className="v2-roadmap-desc">
-                    自動偵測無車站之路線交叉，支援乾淨斷開縫隙、高架橋翼線與單點點擊上下反轉。
-                  </div>
-                </div>
                 <div className="v2-roadmap-item">
                   <div className="v2-roadmap-head">
                     <span>8 方位水域、河流與地理區塊（工具 W）</span>
@@ -2185,10 +2638,6 @@ export const InspectorPanel: React.FC = () => {
                 </div>
               </div>
             </section>
-
-            <div className="stage-note">
-              V2A 基礎升級已就緒：已新增 0.5 細線寬度、路線英文副名稱、4 項車站視覺全域開關（位於「畫布與全局」分頁），並完成跨水域單段覆寫純切段重構。
-            </div>
           </>
         ) : (
           <>
@@ -2458,6 +2907,8 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">按住 Alt</span>
                 <span>拉線翻轉 8 方位折彎</span>
                 <span className="kbd">Tab / F</span>
+                <span>立體交叉高低工具</span>
+                <span className="kbd">O</span>
                 <span>兩站間線路刪除工具</span>
                 <span className="kbd">X</span>
                 <span>合併車站／轉乘框工具</span>
@@ -2480,7 +2931,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V2A 就緒：支援 1.0／0.85／0.7／0.5 四種標準線寬、路線英文副名稱、4 項車站視覺全域開關與跨水域純切段局部覆寫。按 ? 可隨時查閱完整指南。
+              RailPainter V2B 就緒：新增無站交會立體交叉自動偵測與反轉工具（O），支援純向量透明斷開縫隙、高架橋翼線與多線高度排序。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

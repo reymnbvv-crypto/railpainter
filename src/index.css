@@ -2236,3 +2236,102 @@ select {
   color: var(--ink-secondary);
 }
 
+/* ============================================================================
+   V2B：無站交會立體交叉工具卡片與層級清單
+   ============================================================================ */
+
+.context-card.is-amber-card {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.08) 0%, var(--bg-panel) 100%);
+  border-color: rgba(217, 119, 6, 0.34);
+}
+
+.crossing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.crossing-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 11.5px;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.crossing-list-item:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-chrome);
+}
+
+.crossing-list-item.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.crossing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.crossing-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.22);
+}
+
+.crossing-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crossing-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 11.5px;
+}
+
+.crossing-order-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.crossing-layer-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.crossing-layer-tag.is-top {
+  background: rgba(217, 119, 6, 0.16);
+  color: #92400E;
+}
+
+

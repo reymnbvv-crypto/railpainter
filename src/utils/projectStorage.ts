@@ -1,5 +1,7 @@
 import { createDefaultLabel, createStarterLines } from '../data/presets';
 import type {
+  CrossingOverride,
+  CrossingVisualStyle,
   GlobalTriState,
   LabelAnchor,
   LabelAuxIcon,
@@ -28,6 +30,7 @@ const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB 防呆上限
 
 const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7, 0.5];
 const VALID_GLOBAL_TRI_STATES: GlobalTriState[] = ['follow', 'on', 'off'];
+const VALID_CROSSING_STYLES: CrossingVisualStyle[] = ['gap', 'wings', 'flat'];
 const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
 const VALID_STATION_STYLES: StationVisualStyle[] = [
   'circle-black',
@@ -128,6 +131,9 @@ export function createBlankProject(): ProjectData {
       globalLineBadges: 'follow',
       globalLabelBold: 'follow',
       globalLabelHalo: 'follow',
+      showCrossings: true,
+      defaultCrossingStyle: 'gap',
+      crossingGap: 0.18,
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
@@ -136,6 +142,7 @@ export function createBlankProject(): ProjectData {
     stations: {},
     stationGroups: {},
     transferFrames: {},
+    crossingOverrides: {},
   };
 }
 
@@ -211,6 +218,15 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     )
       ? (rawSettings.globalLabelHalo as GlobalTriState)
       : 'follow',
+    showCrossings:
+      typeof rawSettings.showCrossings === 'boolean'
+        ? rawSettings.showCrossings
+        : true,
+    defaultCrossingStyle:
+      rawSettings.defaultCrossingStyle === 'wings' ? 'wings' : 'gap',
+    crossingGap: isFiniteNumber(rawSettings.crossingGap)
+      ? Math.min(0.45, Math.max(0.08, rawSettings.crossingGap))
+      : 0.18,
     moveStationsWithLine:
       typeof rawSettings.moveStationsWithLine === 'boolean'
         ? rawSettings.moveStationsWithLine
@@ -468,6 +484,38 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     }
   }
 
+  // 正規化無站交會立體交叉覆寫（相容舊版無此欄位）
+  const crossingOverrides: Record<string, CrossingOverride> = {};
+  if (isPlainObject(raw.crossingOverrides)) {
+    for (const [k, item] of Object.entries(raw.crossingOverrides)) {
+      if (!isPlainObject(item)) continue;
+      const key = typeof item.key === 'string' && item.key ? item.key : k;
+      const rawOrder = Array.isArray(item.order)
+        ? item.order.filter((pid): pid is string => {
+            if (typeof pid !== 'string' || !pid) return false;
+            const pathId = pid.split(':')[0];
+            return Boolean(paths[pathId]);
+          })
+        : [];
+      const style = VALID_CROSSING_STYLES.includes(
+        item.style as CrossingVisualStyle
+      )
+        ? (item.style as CrossingVisualStyle)
+        : undefined;
+      const gap = isFiniteNumber(item.gap)
+        ? Math.min(0.45, Math.max(0.08, item.gap))
+        : undefined;
+      if (rawOrder.length < 2 && !style && gap === undefined) continue;
+
+      crossingOverrides[key] = {
+        key,
+        order: rawOrder,
+        ...(style ? { style } : {}),
+        ...(gap !== undefined ? { gap } : {}),
+      };
+    }
+  }
+
   return {
     ok: true,
     project: {
@@ -478,6 +526,7 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       stations,
       stationGroups,
       transferFrames,
+      crossingOverrides,
     },
   };
 }

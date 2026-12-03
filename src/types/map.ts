@@ -173,6 +173,21 @@ export interface TransferFrame {
   label?: StationLabel;
 }
 
+/** 無站交會立體交叉視覺樣式：gap 乾淨斷開縫隙、wings 高架橋翼線、flat 平交不切斷 */
+export type CrossingVisualStyle = 'gap' | 'wings' | 'flat';
+
+/** 單一無站交會點之自訂高低排序與樣式覆寫 */
+export interface CrossingOverride {
+  /** 穩定交會識別鍵（由參與者 pathId:segTag 排序組成） */
+  key: string;
+  /** 自訂由下到上之參與者排序（participantId 陣列，越後面越靠上層） */
+  order: string[];
+  /** 單點樣式覆寫（未設定時跟隨全域 defaultCrossingStyle） */
+  style?: CrossingVisualStyle;
+  /** 單點縫隙寬度覆寫（單位：格；未設定時跟隨全域 crossingGap） */
+  gap?: number;
+}
+
 /** 全域地圖風格預設集 */
 export type MapThemePreset = 'taipei' | 'tokyo' | 'mtr' | 'minimal';
 
@@ -196,6 +211,12 @@ export interface MapSettings {
   globalLabelBold: GlobalTriState;
   /** 全域站名外描邊 Halo 覆寫（依各站／全開／全關） */
   globalLabelHalo: GlobalTriState;
+  /** 無站交會自動顯示立體交叉高低關係開關 */
+  showCrossings: boolean;
+  /** 無站交會預設視覺樣式（gap 斷開縫隙 / wings 高架橋翼線） */
+  defaultCrossingStyle: Exclude<CrossingVisualStyle, 'flat'>;
+  /** 無站交會下層斷開縫隙寬度（單位：格） */
+  crossingGap: number;
   /** 平移整段線路時是否自動帶動線上車站與交會支線 */
   moveStationsWithLine: boolean;
   themePreset: MapThemePreset;
@@ -210,6 +231,8 @@ export interface ProjectData {
   stations: Record<string, Station>;
   stationGroups: Record<string, StationGroup>;
   transferFrames: Record<string, TransferFrame>;
+  /** 無站交會點個別高低順序／樣式覆寫表 */
+  crossingOverrides: Record<string, CrossingOverride>;
 }
 
 /** 編輯器主要工具 */
@@ -220,7 +243,8 @@ export type EditorTool =
   | 'delete-span'
   | 'eraser'
   | 'merge'
-  | 'transfer-frame';
+  | 'transfer-frame'
+  | 'crossing';
 
 /** 畫布視角變換（以螢幕像素位移＋縮放倍率描述） */
 export interface Viewport {
@@ -240,4 +264,6 @@ export interface SelectionState {
   stationIds: string[];
   groupIds: string[];
   transferFrameIds: string[];
+  /** 目前選取之無站交會點 key（用於立體交叉工具 O 編輯單點高低與樣式） */
+  crossingKey?: string | null;
 }

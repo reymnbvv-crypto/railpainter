@@ -609,6 +609,9 @@ export function createInitialProject(): ProjectData {
       globalLineBadges: 'follow',
       globalLabelBold: 'follow',
       globalLabelHalo: 'follow',
+      showCrossings: true,
+      defaultCrossingStyle: 'gap',
+      crossingGap: 0.18,
       moveStationsWithLine: true,
       themePreset: 'taipei',
     },
@@ -617,5 +620,6 @@ export function createInitialProject(): ProjectData {
     stations: createShowcaseStations(),
     stationGroups: createShowcaseStationGroups(),
     transferFrames: createShowcaseTransferFrames(),
+    crossingOverrides: {},
   };
 }

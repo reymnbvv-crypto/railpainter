@@ -4,6 +4,10 @@ import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type { GridPoint, ProjectData, Station } from '../types/map';
 import {
+  buildCrossingRenderPlan,
+  detectNonStationCrossings,
+} from '../utils/crossingGeometry';
+import {
   clientOffsetToGrid,
   GRID_UNIT,
   gridToWorld,
@@ -47,6 +51,7 @@ const TOOL_LABELS: Record<string, string> = {
   select: '選取與局部修改',
   'draw-line': '拉線工具',
   station: '放置車站',
+  crossing: '立體交叉高低',
   'delete-span': '站間線路刪除',
   eraser: '局部橡皮擦',
   merge: '合併車站',
@@ -102,6 +107,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const {
     state,
     effectiveSnapStep,
+    updateSettings,
     toggleGrid,
     panBy,
     zoomAt,
@@ -121,6 +127,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     mergeStations,
     createTransferFrame,
     deleteTransferFrame,
+    cycleCrossingOrder,
   } = useEditorStore();
 
   const {
@@ -132,9 +139,39 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     cursorGrid,
     selection,
   } = state;
-  const { settings, lines, paths, stations, stationGroups, transferFrames } =
-    state.project;
+  const {
+    settings,
+    lines,
+    paths,
+    stations,
+    stationGroups,
+    transferFrames,
+    crossingOverrides,
+  } = state.project;
   const activeLine = lines[activeLineId];
+
+  // 即時偵測所有無車站之路線交會點並建立純向量切段與高架橋翼線計畫
+  const detectedCrossings = useMemo(
+    () =>
+      detectNonStationCrossings(
+        lines,
+        paths,
+        stations,
+        settings,
+        crossingOverrides
+      ),
+    [lines, paths, stations, settings, crossingOverrides]
+  );
+
+  const crossingPlan = useMemo(
+    () =>
+      buildCrossingRenderPlan(
+        detectedCrossings,
+        lines,
+        settings.showCrossings
+      ),
+    [detectedCrossings, lines, settings.showCrossings]
+  );
 
   const [isPanning, setIsPanning] = useState(false);
   const panAnchorRef = useRef<{ x: number; y: number } | null>(null);
@@ -759,6 +796,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const coords = getGridCoordsFromClient(e.clientX, e.clientY);
     if (!coords) return;
 
+    // 0) 立體交叉工具 (O)：點擊空白處清除已選取之交會點
+    if (activeTool === 'crossing') {
+      clearSelection();
+      return;
+    }
+
     // 1) 放置車站工具 (S)：優先磁吸至既有路線上的網格點，點一下即新增車站
     if (activeTool === 'station') {
       e.preventDefault();
@@ -1348,7 +1391,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ? 'cursor-panning'
     : spacePressed
       ? 'cursor-pan'
-      : activeTool !== 'select'
+      : activeTool !== 'select' && activeTool !== 'crossing'
         ? 'cursor-crosshair'
         : '';
 
@@ -1529,6 +1572,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             lines={lines}
             paths={paths}
             settings={settings}
+            crossingPlan={crossingPlan}
             selectedPathIds={selection.pathIds}
             onPathPointerDown={handlePathPointerDown}
           />
@@ -1846,11 +1890,117 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </g>
             )}
 
-            {/* 即時網格吸附準心與純線路道岔感應環（非放站模式時顯示） */}
+            {/* 立體交叉工具 (O)：標示所有無車站路線交會點，左鍵點擊即上下反轉、右鍵僅選取 */}
+            {activeTool === 'crossing' &&
+              detectedCrossings.map((c) => {
+                const isSelected = selection.crossingKey === c.key;
+                const topPart = c.participants[c.participants.length - 1];
+                const bottomPart = c.participants[0];
+                const topLine = lines[topPart.lineId];
+                const bottomLine = lines[bottomPart.lineId];
+                const accent = topLine?.color ?? '#0E62C6';
+                const tooltipText =
+                  c.participants.length === 2
+                    ? `左鍵反轉上下／右鍵僅選取：${topLine?.name ?? topPart.lineId}（上）✕ ${bottomLine?.name ?? bottomPart.lineId}（下）`
+                    : `左鍵輪流置頂／右鍵僅選取（${c.participants.length} 線立體交會，最上層：${topLine?.name ?? topPart.lineId}）`;
+
+                return (
+                  <g
+                    key={`xing-${c.key}`}
+                    transform={`translate(${c.worldPos.x}, ${c.worldPos.y}) scale(${1 / viewport.zoom})`}
+                    style={{ cursor: 'pointer' }}
+                    onPointerDown={(e) => {
+                      if (spacePressed) return;
+                      if (e.button === 0) {
+                        e.stopPropagation();
+                        cycleCrossingOrder(c.key, c.order);
+                      } else if (e.button === 2) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSelection({
+                          pathIds: [],
+                          selectedSegmentIndex: null,
+                          stationIds: [],
+                          groupIds: [],
+                          transferFrameIds: [],
+                          crossingKey: c.key,
+                        });
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                  >
+                    <title>{tooltipText}</title>
+                    {/* 選取高亮外圈 */}
+                    {isSelected && (
+                      <circle
+                        r={19}
+                        fill="rgba(14, 98, 198, 0.16)"
+                        stroke="#0E62C6"
+                        strokeWidth={2}
+                        strokeDasharray="4 3"
+                      />
+                    )}
+                    {/* 主圓徽章：白底＋上層路線色框 */}
+                    <circle
+                      r={13.5}
+                      fill="#FFFFFF"
+                      stroke={accent}
+                      strokeWidth={isSelected ? 3.2 : 2.5}
+                    />
+                    {/* ⇅ 上下互換向量圖示 */}
+                    <path
+                      d="M -3.2 4.5 L -3.2 -4.5 M -5.8 -1.8 L -3.2 -4.6 L -0.6 -1.8 M 3.2 -4.5 L 3.2 4.5 M 0.6 1.8 L 3.2 4.6 L 5.8 1.8"
+                      fill="none"
+                      stroke="#0F172A"
+                      strokeWidth={1.7}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {/* 若有自訂覆寫，右上角顯示琥珀小點標記 */}
+                    {c.hasCustomOverride && (
+                      <circle
+                        cx={10}
+                        cy={-10}
+                        r={4.2}
+                        fill="#D97706"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.5}
+                      />
+                    )}
+                    {/* 若為 3+ 線交會，右下角顯示線數標記 */}
+                    {c.participants.length > 2 && (
+                      <g transform="translate(10, 10)">
+                        <circle
+                          r={6.2}
+                          fill="#0F172A"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.3}
+                        />
+                        <text
+                          y={3}
+                          textAnchor="middle"
+                          fontSize={8.5}
+                          fontWeight={700}
+                          fill="#FFFFFF"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {c.participants.length}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+
+            {/* 即時網格吸附準心與純線路道岔感應環（非放站與非立體交叉模式時顯示） */}
             {cursorWorld &&
               !isPanning &&
               !spacePressed &&
-              activeTool !== 'station' && (
+              activeTool !== 'station' &&
+              activeTool !== 'crossing' && (
                 <g
                   transform={`translate(${cursorWorld.x}, ${cursorWorld.y})`}
                   pointerEvents="none"
@@ -1892,10 +2042,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、合併候選操作或站間刪除區間 */}
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、合併候選操作、立體交叉或站間刪除區間 */}
       <div
         className={`canvas-floating-pill ${
-          activeTool === 'merge' || activeTool === 'transfer-frame'
+          activeTool === 'merge' ||
+          activeTool === 'transfer-frame' ||
+          activeTool === 'crossing'
             ? 'is-interactive'
             : ''
         }`}
@@ -1911,15 +2063,36 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   ? '#0D9488'
                   : activeTool === 'transfer-frame'
                     ? '#7C3AED'
-                    : activeTool === 'station' &&
-                        stationSnapPreview?.passingLines[0]
-                      ? stationSnapPreview.passingLines[0].color
-                      : activeLine?.color ?? '#0070BD',
+                    : activeTool === 'crossing'
+                      ? '#D97706'
+                      : activeTool === 'station' &&
+                          stationSnapPreview?.passingLines[0]
+                        ? stationSnapPreview.passingLines[0].color
+                        : activeLine?.color ?? '#0070BD',
           }}
         />
         <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
 
-        {activeTool === 'merge' ? (
+        {activeTool === 'crossing' ? (
+          <>
+            <span>·</span>
+            <span>
+              {detectedCrossings.length > 0
+                ? `偵測到 ${detectedCrossings.length} 處無站交會 · 點擊 ⇅ 標記反轉高低（右鍵僅選取）`
+                : '目前無尚未放站的路線交叉點'}
+            </span>
+            {!settings.showCrossings && (
+              <button
+                id="btn-hud-enable-crossings"
+                type="button"
+                className="pill-action-btn is-teal"
+                onClick={() => updateSettings({ showCrossings: true }, true)}
+              >
+                開啟立體交叉顯示
+              </button>
+            )}
+          </>
+        ) : activeTool === 'merge' ? (
           <>
             <span>·</span>
             <span>
