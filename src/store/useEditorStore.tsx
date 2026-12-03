@@ -63,8 +63,10 @@ import {
 } from '../utils/pathMutations';
 import {
   applyDeleteStationSpan,
-  generateNextBadgeCode,
+  generateNextLineCodes,
   getLinesPassingThroughPoint,
+  getStationStoredLineCode,
+  sortStationPassingLines,
   suggestBestLabelAnchor,
   type StationSpanHit,
 } from '../utils/stationGeometry';
@@ -267,7 +269,10 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       for (const [sid, st] of Object.entries(state.project.stations)) {
         nextStations[sid] = {
           ...st,
-          style: st.style === 'minor' ? 'minor' : spec.defaultStationStyle,
+          style:
+            st.style === 'minor' || st.style === 'interchange-ring'
+              ? st.style
+              : spec.defaultStationStyle,
           label: {
             ...st.label,
             showLineBadges: spec.showLineBadges,
@@ -582,6 +587,13 @@ export interface EditorContextValue {
     labelPatch: Partial<StationLabel>,
     recordHistory?: boolean
   ) => void;
+  setStationLineCode: (
+    stationId: string,
+    lineId: string,
+    code: string,
+    recordHistory?: boolean
+  ) => void;
+  reorderStationLineCodes: (stationId: string, nextOrder: string[]) => void;
   deleteStation: (stationId: string) => void;
   deleteStations: (stationIds: string[]) => void;
   deleteStationSpan: (span: StationSpanHit) => void;
@@ -596,6 +608,12 @@ export interface EditorContextValue {
   updateStationGroupLabel: (
     groupId: string,
     labelPatch: Partial<StationLabel>,
+    recordHistory?: boolean
+  ) => void;
+  setStationGroupLineCode: (
+    groupId: string,
+    lineId: string,
+    code: string,
     recordHistory?: boolean
   ) => void;
   deleteStationGroup: (groupId: string) => void;
@@ -832,10 +850,36 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             nextPaths[pid] = path;
           }
         }
+
+        let stationsChanged = false;
+        const nextStations: ProjectData['stations'] = { ...prev.stations };
+        for (const [sid, st] of Object.entries(prev.stations)) {
+          const hasCode =
+            st.lineCodes &&
+            Object.prototype.hasOwnProperty.call(st.lineCodes, lineId);
+          const hasOrder = st.lineCodeOrder?.includes(lineId);
+          if (!hasCode && !hasOrder) continue;
+
+          stationsChanged = true;
+          const nextCodes = st.lineCodes ? { ...st.lineCodes } : undefined;
+          if (nextCodes) delete nextCodes[lineId];
+          const nextOrder = st.lineCodeOrder?.filter((lid) => lid !== lineId);
+          nextStations[sid] = {
+            ...st,
+            lineCodes:
+              nextCodes && Object.keys(nextCodes).length > 0
+                ? nextCodes
+                : undefined,
+            lineCodeOrder:
+              nextOrder && nextOrder.length > 0 ? nextOrder : undefined,
+          };
+        }
+
         return {
           ...prev,
           lines: nextLines,
           paths: nextPaths,
+          ...(stationsChanged ? { stations: nextStations } : {}),
         };
       },
     });
@@ -1004,7 +1048,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             prev.lines
           );
           const anchor = suggestBestLabelAnchor(point, prev.paths);
-          const badgeCode = generateNextBadgeCode(passingLines, prev.stations);
+          const { badgeCode, lineCodes } = generateNextLineCodes(
+            passingLines,
+            prev.stations
+          );
           const count = Object.keys(prev.stations).length + 1;
           const themeSpec = MAP_THEME_PRESETS.find(
             (p) => p.id === prev.settings.themePreset
@@ -1015,6 +1062,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             y: point.y,
             style,
             badgeCode,
+            ...(Object.keys(lineCodes).length > 0 ? { lineCodes } : {}),
             role: 'normal',
             groupId: null,
             label: {
@@ -1086,6 +1134,79 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
       }
+    },
+    []
+  );
+
+  const setStationLineCode = useCallback(
+    (stationId: string, lineId: string, code: string, recordHistory = false) => {
+      const cleaned = code.toUpperCase().slice(0, 6);
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const target = prev.stations[stationId];
+        if (!target) return prev;
+
+        const passingLines = sortStationPassingLines(
+          target,
+          getLinesPassingThroughPoint(target, prev.paths, prev.lines)
+        );
+        const nextLineCodes: Record<string, string> = { ...(target.lineCodes ?? {}) };
+        // 先保留其他經過路線尚未遷移的舊版 badgeCode，避免更新單線時覆蓋他線編號
+        for (const l of passingLines) {
+          if (
+            l.id !== lineId &&
+            !Object.prototype.hasOwnProperty.call(nextLineCodes, l.id)
+          ) {
+            const existing = getStationStoredLineCode(target, l, passingLines);
+            if (existing) nextLineCodes[l.id] = existing;
+          }
+        }
+        nextLineCodes[lineId] = cleaned;
+
+        const primaryCode =
+          passingLines
+            .map((l) => nextLineCodes[l.id]?.trim() ?? '')
+            .find((val) => Boolean(val)) ?? '';
+
+        return {
+          ...prev,
+          stations: {
+            ...prev.stations,
+            [stationId]: {
+              ...target,
+              badgeCode: primaryCode,
+              lineCodes: nextLineCodes,
+            },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const reorderStationLineCodes = useCallback(
+    (stationId: string, nextOrder: string[]) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const target = prev.stations[stationId];
+          if (!target) return prev;
+          return {
+            ...prev,
+            stations: {
+              ...prev.stations,
+              [stationId]: {
+                ...target,
+                lineCodeOrder: nextOrder.length > 0 ? nextOrder : undefined,
+              },
+            },
+          };
+        },
+      });
     },
     []
   );
@@ -1168,6 +1289,61 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             },
           },
         };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const setStationGroupLineCode = useCallback(
+    (groupId: string, lineId: string, code: string, recordHistory = false) => {
+      const cleaned = code.toUpperCase().slice(0, 6);
+      const applyPatch = (prev: ProjectData): ProjectData => {
+        const group = prev.stationGroups[groupId];
+        if (!group) return prev;
+
+        const nextStations: ProjectData['stations'] = { ...prev.stations };
+        let changed = false;
+
+        for (const sid of group.stationIds) {
+          const st = prev.stations[sid];
+          if (!st) continue;
+          const passing = sortStationPassingLines(
+            st,
+            getLinesPassingThroughPoint(st, prev.paths, prev.lines)
+          );
+          if (!passing.some((l) => l.id === lineId)) continue;
+
+          const nextLineCodes: Record<string, string> = { ...(st.lineCodes ?? {}) };
+          for (const l of passing) {
+            if (
+              l.id !== lineId &&
+              !Object.prototype.hasOwnProperty.call(nextLineCodes, l.id)
+            ) {
+              const existing = getStationStoredLineCode(st, l, passing);
+              if (existing) nextLineCodes[l.id] = existing;
+            }
+          }
+          nextLineCodes[lineId] = cleaned;
+
+          const primaryCode =
+            passing
+              .map((l) => nextLineCodes[l.id]?.trim() ?? '')
+              .find((val) => Boolean(val)) ?? '';
+
+          nextStations[sid] = {
+            ...st,
+            badgeCode: primaryCode,
+            lineCodes: nextLineCodes,
+          };
+          changed = true;
+        }
+
+        return changed ? { ...prev, stations: nextStations } : prev;
       };
       if (recordHistory) {
         dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
@@ -1391,6 +1567,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       placeStation,
       updateStation,
       updateStationLabel,
+      setStationLineCode,
+      reorderStationLineCodes,
       deleteStation,
       deleteStations,
       deleteStationSpan,
@@ -1398,6 +1576,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unmergeStationGroup,
       updateStationGroup,
       updateStationGroupLabel,
+      setStationGroupLineCode,
       deleteStationGroup,
       setDefaultTransferFrameType,
       createTransferFrame,
@@ -1450,6 +1629,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       placeStation,
       updateStation,
       updateStationLabel,
+      setStationLineCode,
+      reorderStationLineCodes,
       deleteStation,
       deleteStations,
       deleteStationSpan,
@@ -1457,6 +1638,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unmergeStationGroup,
       updateStationGroup,
       updateStationGroupLabel,
+      setStationGroupLineCode,
       deleteStationGroup,
       setDefaultTransferFrameType,
       createTransferFrame,

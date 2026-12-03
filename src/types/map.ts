@@ -79,6 +79,7 @@ export interface RailPath {
 /** 單一普通車站（1×1）視覺樣式 */
 export type StationVisualStyle =
   | 'circle-black'
+  | 'interchange-ring'
   | 'circle-line'
   | 'solid'
   | 'rounded-square'
@@ -121,7 +122,12 @@ export interface Station {
   x: number;
   y: number;
   style: StationVisualStyle;
+  /** 獨立站（未壓於路線上）或舊版專案向下相容之單一備用車站編號 */
   badgeCode: string;
+  /** 以 lineId 為鍵儲存各經過路線的獨立車站編號（例如 { line_bl: 'BL12', line_g: 'G14' }） */
+  lineCodes?: Record<string, string>;
+  /** 單站內自訂之路線編號顯示順序（lineId 陣列，影響編號方格與站名徽章排序） */
+  lineCodeOrder?: string[];
   role: StationRole;
   /** 若已被合併成雙連／多連站，記錄所屬站群 ID */
   groupId: string | null;

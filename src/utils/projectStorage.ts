@@ -29,6 +29,7 @@ const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7];
 const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
 const VALID_STATION_STYLES: StationVisualStyle[] = [
   'circle-black',
+  'interchange-ring',
   'circle-line',
   'solid',
   'rounded-square',
@@ -317,6 +318,35 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     if (!isPlainObject(item)) continue;
     const id = typeof item.id === 'string' && item.id ? item.id : key;
     if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) continue;
+
+    let normalizedLineCodes: Record<string, string> | undefined;
+    if (isPlainObject(item.lineCodes)) {
+      const nextCodes: Record<string, string> = {};
+      for (const [lid, codeVal] of Object.entries(item.lineCodes)) {
+        if (lines[lid] && typeof codeVal === 'string') {
+          nextCodes[lid] = codeVal.slice(0, 6);
+        }
+      }
+      if (Object.keys(nextCodes).length > 0) {
+        normalizedLineCodes = nextCodes;
+      }
+    }
+
+    let normalizedLineCodeOrder: string[] | undefined;
+    if (Array.isArray(item.lineCodeOrder)) {
+      const seen = new Set<string>();
+      const nextOrder: string[] = [];
+      for (const lid of item.lineCodeOrder) {
+        if (typeof lid === 'string' && lines[lid] && !seen.has(lid)) {
+          seen.add(lid);
+          nextOrder.push(lid);
+        }
+      }
+      if (nextOrder.length > 0) {
+        normalizedLineCodeOrder = nextOrder;
+      }
+    }
+
     stations[id] = {
       id,
       x: item.x,
@@ -325,6 +355,8 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
         ? (item.style as StationVisualStyle)
         : 'circle-line',
       badgeCode: typeof item.badgeCode === 'string' ? item.badgeCode : '',
+      ...(normalizedLineCodes ? { lineCodes: normalizedLineCodes } : {}),
+      ...(normalizedLineCodeOrder ? { lineCodeOrder: normalizedLineCodeOrder } : {}),
       role: VALID_STATION_ROLES.includes(item.role as StationRole)
         ? (item.role as StationRole)
         : 'normal',

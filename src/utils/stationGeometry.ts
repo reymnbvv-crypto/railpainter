@@ -207,24 +207,161 @@ export function suggestBestLabelAnchor(
   return bestAnchor;
 }
 
+export interface ResolvedStationLineBadge {
+  lineId: string;
+  code: string;
+  color: string;
+  line: RailLine;
+}
+
+/** 依單站自訂之 lineCodeOrder 排序經過路線（未列於順序中者維持原 zIndex 由高至低接續） */
+export function sortStationPassingLines(
+  station: Pick<Station, 'lineCodeOrder'>,
+  passingLines: RailLine[]
+): RailLine[] {
+  const order = station.lineCodeOrder;
+  if (!order || order.length === 0 || passingLines.length <= 1) {
+    return passingLines;
+  }
+  const rankMap = new Map<string, number>();
+  order.forEach((lid, idx) => {
+    if (!rankMap.has(lid)) rankMap.set(lid, idx);
+  });
+  return [...passingLines].sort((a, b) => {
+    const ra = rankMap.get(a.id);
+    const rb = rankMap.get(b.id);
+    if (ra != null && rb != null) return ra - rb;
+    if (ra != null) return -1;
+    if (rb != null) return 1;
+    return b.zIndex - a.zIndex;
+  });
+}
+
+/**
+ * 讀取車站在指定路線上所儲存的自訂編號（供右側編輯欄與解析邏輯共用）。
+ * 若 lineCodes 已有此路線鍵（含刻意留空 ""），以該值為準；
+ * 否則向下相容讀取舊版單一 badgeCode（多線時以最長相符路線代號前綴優先配對）。
+ */
+export function getStationStoredLineCode(
+  station: Pick<Station, 'badgeCode' | 'lineCodes'>,
+  line: RailLine,
+  passingLines: RailLine[]
+): string {
+  if (
+    station.lineCodes &&
+    Object.prototype.hasOwnProperty.call(station.lineCodes, line.id)
+  ) {
+    return station.lineCodes[line.id] ?? '';
+  }
+
+  const legacy = station.badgeCode.trim().toUpperCase();
+  if (!legacy) return '';
+
+  let bestLineId: string | null = null;
+  let bestPrefixLen = -1;
+  for (const candidate of passingLines) {
+    const prefix = candidate.code.trim().toUpperCase();
+    if (prefix && legacy.startsWith(prefix) && prefix.length > bestPrefixLen) {
+      bestPrefixLen = prefix.length;
+      bestLineId = candidate.id;
+    }
+  }
+  if (bestLineId === line.id) {
+    return legacy;
+  }
+  if (!bestLineId && passingLines.length === 1) {
+    return legacy;
+  }
+  return '';
+}
+
+/** 取得車站在指定路線上的最終顯示編號（留空時自動退回顯示路線代號） */
+export function resolveStationLineCode(
+  station: Pick<Station, 'badgeCode' | 'lineCodes'>,
+  line: RailLine,
+  passingLines: RailLine[]
+): string {
+  const stored = getStationStoredLineCode(station, line, passingLines).trim();
+  if (stored) return stored.toUpperCase();
+  return (line.code.trim() || line.name.slice(0, 2) || 'ST').toUpperCase();
+}
+
+/** 依單站自訂順序解析所有經過路線之編號徽章（供北捷方格車站與站名徽章共用） */
+export function resolveStationLineBadges(
+  station: Pick<Station, 'badgeCode' | 'lineCodes' | 'lineCodeOrder'>,
+  passingLines: RailLine[]
+): ResolvedStationLineBadge[] {
+  const ordered = sortStationPassingLines(station, passingLines);
+  return ordered.map((line) => ({
+    lineId: line.id,
+    code: resolveStationLineCode(station, line, ordered),
+    color: line.color,
+    line,
+  }));
+}
+
+/** 依指定路線在全圖既有車站中掃描最大編號並產生下一號（例如 BL01、G03） */
+function generateNextCodeForSingleLine(
+  line: RailLine,
+  stations: Record<string, Station>
+): string {
+  const prefix = line.code.trim().toUpperCase();
+  if (!prefix) return '';
+
+  let maxNum = 0;
+  for (const st of Object.values(stations)) {
+    const explicit = st.lineCodes?.[line.id]?.trim().toUpperCase();
+    const candidates: string[] = [];
+    if (explicit) {
+      candidates.push(explicit);
+    } else if (
+      (!st.lineCodes ||
+        !Object.prototype.hasOwnProperty.call(st.lineCodes, line.id)) &&
+      st.badgeCode.trim()
+    ) {
+      candidates.push(st.badgeCode.trim().toUpperCase());
+    }
+
+    for (const code of candidates) {
+      if (!code.startsWith(prefix)) continue;
+      const rest = code.slice(prefix.length);
+      const match = /^(\d+)/.exec(rest);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!Number.isNaN(num) && num > maxNum) {
+          maxNum = num;
+        }
+      }
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(2, '0')}`;
+}
+
+/** 放站用：針對每一條經過的路線分別產生建議車站編號 */
+export function generateNextLineCodes(
+  passingLines: RailLine[],
+  stations: Record<string, Station>
+): { badgeCode: string; lineCodes: Record<string, string> } {
+  const lineCodes: Record<string, string> = {};
+  let firstCode = '';
+
+  for (const line of passingLines) {
+    const nextCode = generateNextCodeForSingleLine(line, stations);
+    if (nextCode) {
+      lineCodes[line.id] = nextCode;
+      if (!firstCode) firstCode = nextCode;
+    }
+  }
+
+  return { badgeCode: firstCode, lineCodes };
+}
+
 /** 依經過之主路線自動產生建議車站編號（例如 BL01、O02） */
 export function generateNextBadgeCode(
   passingLines: RailLine[],
   stations: Record<string, Station>
 ): string {
-  const primary = passingLines[0];
-  if (!primary || !primary.code) return '';
-  const prefix = primary.code.toUpperCase();
-  let maxNum = 0;
-  for (const st of Object.values(stations)) {
-    if (st.badgeCode.toUpperCase().startsWith(prefix)) {
-      const num = parseInt(st.badgeCode.slice(prefix.length), 10);
-      if (!Number.isNaN(num) && num > maxNum) {
-        maxNum = num;
-      }
-    }
-  }
-  return `${prefix}${String(maxNum + 1).padStart(2, '0')}`;
+  return generateNextLineCodes(passingLines, stations).badgeCode;
 }
 
 /* ============================================================================
