@@ -37,6 +37,7 @@ import type {
   TransferFrameType,
 } from '../types/map';
 import {
+  getContrastTextColor,
   getStationGroupMembers,
   getTransferFrameTargetsData,
   isCollinearPoints,
@@ -44,6 +45,8 @@ import {
 } from '../utils/groupGeometry';
 import {
   getLinesPassingThroughPoint,
+  getStationStoredLineCode,
+  sortStationPassingLines,
   suggestBestLabelAnchor,
 } from '../utils/stationGeometry';
 
@@ -85,6 +88,7 @@ const TRANSFER_FRAME_TYPE_OPTIONS: {
 const STATION_STYLE_OPTIONS: { value: StationVisualStyle; label: string }[] = [
   { value: 'circle-line', label: '白底線色框' },
   { value: 'circle-black', label: '白底黑框' },
+  { value: 'interchange-ring', label: '黑白雙環轉乘' },
   { value: 'solid', label: '實心圓點' },
   { value: 'rounded-square', label: '圓角方形' },
   { value: 'badge', label: '編號徽章' },
@@ -443,11 +447,14 @@ export const InspectorPanel: React.FC = () => {
     setDefaultStationStyle,
     updateStation,
     updateStationLabel,
+    setStationLineCode,
+    reorderStationLineCodes,
     deleteStation,
     mergeStations,
     unmergeStationGroup,
     updateStationGroup,
     updateStationGroupLabel,
+    setStationGroupLineCode,
     deleteStationGroup,
     setDefaultTransferFrameType,
     createTransferFrame,
@@ -479,7 +486,10 @@ export const InspectorPanel: React.FC = () => {
       ? stations[state.selection.stationIds[0]] ?? null
       : null;
   const selectedStationPassingLines = selectedStation
-    ? getLinesPassingThroughPoint(selectedStation, paths, lines)
+    ? sortStationPassingLines(
+        selectedStation,
+        getLinesPassingThroughPoint(selectedStation, paths, lines)
+      )
     : [];
 
   const selectedGroup =
@@ -495,16 +505,39 @@ export const InspectorPanel: React.FC = () => {
     ? selectedGroup.shapeMode === 'auto-pill' &&
       isCollinearPoints(selectedGroupMembers)
     : false;
+  const selectedGroupMemberPassingMap = (() => {
+    const map = new Map<string, RailLine[]>();
+    if (!selectedGroup) return map;
+    for (const member of selectedGroupMembers) {
+      map.set(
+        member.id,
+        sortStationPassingLines(
+          member,
+          getLinesPassingThroughPoint(member, paths, lines)
+        )
+      );
+    }
+    return map;
+  })();
   const selectedGroupPassingLines = (() => {
     if (!selectedGroup) return [];
     const seen = new Map<string, RailLine>();
     for (const member of selectedGroupMembers) {
-      for (const l of getLinesPassingThroughPoint(member, paths, lines)) {
+      for (const l of selectedGroupMemberPassingMap.get(member.id) ?? []) {
         seen.set(l.id, l);
       }
     }
     return Array.from(seen.values()).sort((a, b) => b.zIndex - a.zIndex);
   })();
+  const getGroupLineCodeInputValue = (line: RailLine): string => {
+    for (const member of selectedGroupMembers) {
+      const passing = selectedGroupMemberPassingMap.get(member.id) ?? [];
+      if (!passing.some((l) => l.id === line.id)) continue;
+      const val = getStationStoredLineCode(member, line, passing);
+      if (val) return val;
+    }
+    return '';
+  };
 
   const selectedTransferFrame =
     state.selection.transferFrameIds.length === 1
@@ -979,22 +1012,55 @@ export const InspectorPanel: React.FC = () => {
                   </button>
                 </div>
 
-                {/* 自動彙整經過該合併站的所有路線 */}
-                <div className="chip-row">
-                  {selectedGroupPassingLines.length > 0 ? (
-                    selectedGroupPassingLines.map((l) => (
-                      <span
-                        key={l.id}
-                        className="line-code-chip"
-                        style={{ backgroundColor: l.color }}
-                      >
-                        {l.code} {l.name.split('（')[0]}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="micro-tip">多連獨立站（尚未壓於路線上）</span>
-                  )}
-                </div>
+                {/* 自動彙整經過該合併站的所有路線與各自車站編號 */}
+                {selectedGroupPassingLines.length > 0 ? (
+                  <div className="station-line-codes-box">
+                    <div className="station-line-codes-header">
+                      <span>各路線車站編號</span>
+                      <span className="station-line-codes-hint">留空顯示路線代號</span>
+                    </div>
+                    <div className="station-line-codes-list">
+                      {selectedGroupPassingLines.map((l) => {
+                        const fallbackPlaceholder = (
+                          l.code.trim() || l.name.slice(0, 2)
+                        ).toUpperCase();
+                        return (
+                          <div key={l.id} className="station-line-code-row">
+                            <span
+                              className="line-code-chip"
+                              style={{
+                                backgroundColor: l.color,
+                                color: getContrastTextColor(l.color),
+                              }}
+                            >
+                              {l.code || '—'}
+                            </span>
+                            <span className="station-line-code-name">
+                              {l.name.split('（')[0]}
+                            </span>
+                            <input
+                              type="text"
+                              className="text-input mono-input station-line-code-input"
+                              maxLength={6}
+                              placeholder={fallbackPlaceholder}
+                              value={getGroupLineCodeInputValue(l)}
+                              onChange={(e) =>
+                                setStationGroupLineCode(
+                                  selectedGroup.id,
+                                  l.id,
+                                  e.target.value,
+                                  false
+                                )
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <span className="micro-tip">多連獨立站（尚未壓於路線上）</span>
+                )}
 
                 {/* 內部呈現三樣式 */}
                 <div className="stacked-field">
@@ -1115,61 +1181,170 @@ export const InspectorPanel: React.FC = () => {
                   </button>
                 </div>
 
-                {/* 自動偵測之經過路線色標 */}
-                <div className="chip-row">
-                  {selectedStationPassingLines.length > 0 ? (
-                    selectedStationPassingLines.map((l) => (
-                      <span
-                        key={l.id}
-                        className="line-code-chip"
-                        style={{ backgroundColor: l.color }}
-                      >
-                        {l.code} {l.name.split('（')[0]}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="micro-tip">獨立車站（尚未壓於任何路線上）</span>
-                  )}
-                </div>
+                {/* 站名與各經過路線車站編號 */}
+                {selectedStationPassingLines.length > 0 ? (
+                  <>
+                    <label className="stacked-field">
+                      <span>車站名稱</span>
+                      <input
+                        id="input-station-name"
+                        type="text"
+                        className="text-input"
+                        value={selectedStation.label.name}
+                        onChange={(e) =>
+                          updateStationLabel(
+                            selectedStation.id,
+                            { name: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                    </label>
 
-                {/* 站名與編號 */}
-                <div className="name-code-grid">
-                  <label className="stacked-field">
-                    <span>車站名稱</span>
-                    <input
-                      id="input-station-name"
-                      type="text"
-                      className="text-input"
-                      value={selectedStation.label.name}
-                      onChange={(e) =>
-                        updateStationLabel(
-                          selectedStation.id,
-                          { name: e.target.value },
-                          false
-                        )
-                      }
-                    />
-                  </label>
-                  <label className="stacked-field">
-                    <span>編號</span>
-                    <input
-                      id="input-station-code"
-                      type="text"
-                      className="text-input mono-input"
-                      maxLength={5}
-                      value={selectedStation.badgeCode}
-                      onChange={(e) =>
-                        updateStation(
-                          selectedStation.id,
-                          { badgeCode: e.target.value.toUpperCase() },
-                          false
-                        )
-                      }
-                    />
-                  </label>
-                </div>
+                    <div className="station-line-codes-box">
+                      <div className="station-line-codes-header">
+                        <span>各路線車站編號</span>
+                        <span className="station-line-codes-hint">
+                          {selectedStationPassingLines.length >= 2
+                            ? '可調整顯示順序 · 留空顯示路線代號'
+                            : '留空顯示路線代號'}
+                        </span>
+                      </div>
+                      <div className="station-line-codes-list">
+                        {selectedStationPassingLines.map((l, idx) => {
+                          const fallbackPlaceholder = (
+                            l.code.trim() || l.name.slice(0, 2)
+                          ).toUpperCase();
+                          const storedVal = getStationStoredLineCode(
+                            selectedStation,
+                            l,
+                            selectedStationPassingLines
+                          );
+                          const moveOrder = (targetIdx: number) => {
+                            if (
+                              targetIdx < 0 ||
+                              targetIdx >= selectedStationPassingLines.length
+                            ) {
+                              return;
+                            }
+                            const nextOrder = selectedStationPassingLines.map(
+                              (item) => item.id
+                            );
+                            [nextOrder[idx], nextOrder[targetIdx]] = [
+                              nextOrder[targetIdx],
+                              nextOrder[idx],
+                            ];
+                            reorderStationLineCodes(selectedStation.id, nextOrder);
+                          };
 
-                {/* 7 種 1×1 車站視覺樣式 */}
+                          return (
+                            <div key={l.id} className="station-line-code-row">
+                              <span
+                                className="line-code-chip"
+                                style={{
+                                  backgroundColor: l.color,
+                                  color: getContrastTextColor(l.color),
+                                }}
+                              >
+                                {l.code || '—'}
+                              </span>
+                              <span className="station-line-code-name">
+                                {l.name.split('（')[0]}
+                              </span>
+                              <input
+                                id={
+                                  idx === 0
+                                    ? 'input-station-code'
+                                    : `input-station-code-${l.id}`
+                                }
+                                type="text"
+                                className="text-input mono-input station-line-code-input"
+                                maxLength={6}
+                                placeholder={fallbackPlaceholder}
+                                value={storedVal}
+                                onChange={(e) =>
+                                  setStationLineCode(
+                                    selectedStation.id,
+                                    l.id,
+                                    e.target.value,
+                                    false
+                                  )
+                                }
+                              />
+                              {selectedStationPassingLines.length >= 2 && (
+                                <div className="station-line-code-order">
+                                  <button
+                                    type="button"
+                                    className="row-icon-btn is-compact"
+                                    title="移至前一位（方格上方／徽章左側）"
+                                    disabled={idx === 0}
+                                    onClick={() => moveOrder(idx - 1)}
+                                  >
+                                    <ArrowUp size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="row-icon-btn is-compact"
+                                    title="移至後一位（方格下方／徽章右側）"
+                                    disabled={
+                                      idx === selectedStationPassingLines.length - 1
+                                    }
+                                    onClick={() => moveOrder(idx + 1)}
+                                  >
+                                    <ArrowDown size={11} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="micro-tip">
+                      獨立車站（尚未壓於任何路線上）
+                    </span>
+                    <div className="name-code-grid">
+                      <label className="stacked-field">
+                        <span>車站名稱</span>
+                        <input
+                          id="input-station-name"
+                          type="text"
+                          className="text-input"
+                          value={selectedStation.label.name}
+                          onChange={(e) =>
+                            updateStationLabel(
+                              selectedStation.id,
+                              { name: e.target.value },
+                              false
+                            )
+                          }
+                        />
+                      </label>
+                      <label className="stacked-field">
+                        <span>編號</span>
+                        <input
+                          id="input-station-code"
+                          type="text"
+                          className="text-input mono-input"
+                          maxLength={6}
+                          value={selectedStation.badgeCode}
+                          onChange={(e) =>
+                            updateStation(
+                              selectedStation.id,
+                              { badgeCode: e.target.value.toUpperCase() },
+                              false
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {/* 8 種 1×1 車站視覺樣式 */}
                 <div className="stacked-field">
                   <span>車站外觀樣式</span>
                   <div className="chip-row">
@@ -2060,7 +2235,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V1 完整版就緒：涵蓋 8 方位智慧拉線與道岔、7 種車站、雙連／多連合併站、5 種轉乘框、專業站名排版引擎、4 套一鍵風格、自動暫存與 JSON 存讀檔，以及無損 .SVG／1x～4x 高解析 .PNG 匯出。按 ? 可隨時查閱完整指南。
+              RailPainter V1 完整版就緒：涵蓋 8 方位智慧拉線與道岔、8 種車站、雙連／多連合併站、5 種轉乘框、專業站名排版引擎、4 套一鍵風格、自動暫存與 JSON 存讀檔，以及無損 .SVG／1x～4x 高解析 .PNG 匯出。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

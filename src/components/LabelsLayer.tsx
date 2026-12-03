@@ -21,7 +21,12 @@ import {
   GROUP_OUTER_DIAMETER,
   type WorldBox,
 } from '../utils/groupGeometry';
-import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
+import {
+  getLinesPassingThroughPoint,
+  getStationStoredLineCode,
+  resolveStationLineBadges,
+  sortStationPassingLines,
+} from '../utils/stationGeometry';
 
 export type LabelEntityKind = 'station' | 'group' | 'transfer-frame';
 
@@ -118,9 +123,27 @@ function resolveLineBadges(
   paths: Record<string, RailPath>,
   lines: Record<string, RailLine>
 ): LineBadgeItem[] {
+  // 獨立單站：完全依該站自訂之各線編號與顯示順序產生徽章
+  if (memberStations.length === 1) {
+    const st = memberStations[0];
+    const passing = getLinesPassingThroughPoint(st, paths, lines);
+    return resolveStationLineBadges(st, passing).map((b) => ({
+      lineId: b.lineId,
+      code: b.code.slice(0, 6),
+      color: b.color,
+    }));
+  }
+
+  // 合併站群／轉乘框：彙整所有成員經過之路線，優先讀取各成員站對應路線的獨立編號
+  const passingByStation = new Map<string, RailLine[]>();
   const lineMap = new Map<string, RailLine>();
   for (const st of memberStations) {
-    for (const l of getLinesPassingThroughPoint(st, paths, lines)) {
+    const passing = sortStationPassingLines(
+      st,
+      getLinesPassingThroughPoint(st, paths, lines)
+    );
+    passingByStation.set(st.id, passing);
+    for (const l of passing) {
       lineMap.set(l.id, l);
     }
   }
@@ -129,28 +152,19 @@ function resolveLineBadges(
   );
 
   return orderedLines.map((line) => {
-    const prefix = line.code.trim().toUpperCase();
     let matchedCode = '';
-
-    if (prefix) {
-      const matchedStation = memberStations.find((st) =>
-        st.badgeCode.trim().toUpperCase().startsWith(prefix)
-      );
-      if (matchedStation) {
-        matchedCode = matchedStation.badgeCode.trim().toUpperCase();
+    for (const st of memberStations) {
+      const stPassing = passingByStation.get(st.id) ?? [];
+      if (!stPassing.some((l) => l.id === line.id)) continue;
+      const stored = getStationStoredLineCode(st, line, stPassing).trim();
+      if (stored) {
+        matchedCode = stored.toUpperCase();
+        break;
       }
     }
 
-    if (
-      !matchedCode &&
-      memberStations.length === 1 &&
-      orderedLines.length === 1 &&
-      memberStations[0].badgeCode.trim()
-    ) {
-      matchedCode = memberStations[0].badgeCode.trim().toUpperCase();
-    }
-
-    const finalCode = (matchedCode || prefix || line.name.slice(0, 2)).slice(0, 5);
+    const fallback = (line.code.trim() || line.name.slice(0, 2) || 'ST').toUpperCase();
+    const finalCode = (matchedCode || fallback).slice(0, 6);
     return {
       lineId: line.id,
       code: finalCode,
@@ -611,12 +625,17 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
       if (hiddenStationIds.has(st.id)) continue;
       if (!st.label.visible || !st.label.name.trim()) continue;
 
+      const badges = resolveLineBadges([st], paths, lines);
       const r =
         st.style === 'minor'
           ? GRID_UNIT * 0.3
-          : st.role === 'terminus'
-            ? GRID_UNIT * 0.5
-            : GRID_UNIT * 0.46;
+          : st.style === 'interchange-ring'
+            ? GRID_UNIT * (st.role === 'terminus' ? 0.6 : 0.56)
+            : st.style === 'badge' && badges.length >= 2
+              ? GRID_UNIT * (st.role === 'terminus' ? 0.6 : 0.56)
+              : st.role === 'terminus'
+                ? GRID_UNIT * 0.5
+                : GRID_UNIT * 0.46;
       const wx = st.x * GRID_UNIT;
       const wy = st.y * GRID_UNIT;
 
@@ -625,7 +644,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
         entityId: st.id,
         label: st.label,
         worldBox: { minX: wx - r, maxX: wx + r, minY: wy - r, maxY: wy + r },
-        badges: resolveLineBadges([st], paths, lines),
+        badges,
         emphasize: st.role === 'terminus',
         isSelected: selectedStationSet.has(st.id),
       });

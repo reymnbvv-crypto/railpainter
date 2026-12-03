@@ -17,7 +17,11 @@ import {
   GROUP_OUTER_DIAMETER,
   isCollinearPoints,
 } from '../utils/groupGeometry';
-import { getLinesPassingThroughPoint } from '../utils/stationGeometry';
+import {
+  getLinesPassingThroughPoint,
+  resolveStationLineBadges,
+  sortStationPassingLines,
+} from '../utils/stationGeometry';
 
 interface StationsLayerProps {
   stations: Record<string, Station>;
@@ -41,7 +45,327 @@ interface StationsLayerProps {
   onStationHover?: (stationId: string | null) => void;
 }
 
-/** 渲染單一 1×1 車站圖示（共 7 種經典軌道交通樣式，自動支援多線共點轉乘強化） */
+/** 產生可個別控制四角半徑之純向量圓角矩形路徑（免用 clipPath，確保匯出無 ID 衝突與相容 Illustrator） */
+function roundedRectPath(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tl: number,
+  tr: number,
+  br: number,
+  bl: number
+): string {
+  const rTL = Math.min(tl, w / 2, h / 2);
+  const rTR = Math.min(tr, w / 2, h / 2);
+  const rBR = Math.min(br, w / 2, h / 2);
+  const rBL = Math.min(bl, w / 2, h / 2);
+  const x2 = x + w;
+  const y2 = y + h;
+  return [
+    `M ${x + rTL} ${y}`,
+    `H ${x2 - rTR}`,
+    rTR > 0 ? `A ${rTR} ${rTR} 0 0 1 ${x2} ${y + rTR}` : `L ${x2} ${y}`,
+    `V ${y2 - rBR}`,
+    rBR > 0 ? `A ${rBR} ${rBR} 0 0 1 ${x2 - rBR} ${y2}` : `L ${x2} ${y2}`,
+    `H ${x + rBL}`,
+    rBL > 0 ? `A ${rBL} ${rBL} 0 0 1 ${x} ${y2 - rBL}` : `L ${x} ${y2}`,
+    `V ${y + rTL}`,
+    rTL > 0 ? `A ${rTL} ${rTL} 0 0 1 ${x + rTL} ${y}` : `L ${x} ${y}`,
+    'Z',
+  ].join(' ');
+}
+
+interface BadgeCellItem {
+  key: string;
+  code: string;
+  color: string;
+}
+
+/**
+ * 繪製北捷風格單格分割多色編號方格（支援 1 線整格、2 線上下分割、3 線三列分割、4+ 線 2×2 四格分割）。
+ * 共用於獨立單站 badge 樣式與合併站群內 show-badges 模式。
+ */
+function renderSplitBadgeBox(
+  items: BadgeCellItem[],
+  options: {
+    width: number;
+    height: number;
+    rx: number;
+    outerBorder: number;
+    dividerWidth: number;
+    compact?: boolean;
+  }
+) {
+  const { width, height, rx, outerBorder, dividerWidth, compact = false } = options;
+  const x0 = -width / 2;
+  const y0 = -height / 2;
+
+  const fontSizeForRow = (codeLen: number, rows: 1 | 2 | 3): number => {
+    if (compact) {
+      if (rows === 1) {
+        return codeLen >= 6 ? 5.6 : codeLen === 5 ? 6.2 : codeLen === 4 ? 7.0 : codeLen === 3 ? 7.8 : 8.6;
+      }
+      if (rows === 2) {
+        return codeLen >= 5 ? 4.8 : codeLen === 4 ? 5.6 : codeLen === 3 ? 6.4 : 7.0;
+      }
+      return codeLen >= 4 ? 4.6 : 5.2;
+    }
+    if (rows === 1) {
+      return codeLen >= 6 ? 6.8 : codeLen === 5 ? 7.6 : codeLen === 4 ? 8.5 : codeLen === 3 ? 9.5 : 10.5;
+    }
+    if (rows === 2) {
+      return codeLen >= 6 ? 6.2 : codeLen === 5 ? 7.0 : codeLen === 4 ? 8.0 : codeLen === 3 ? 8.8 : 9.4;
+    }
+    return codeLen >= 6 ? 5.4 : codeLen === 5 ? 6.0 : codeLen === 4 ? 6.8 : 7.4;
+  };
+
+  const fontSizeForQuad = (codeLen: number): number => {
+    if (compact) {
+      return codeLen >= 4 ? 4.2 : codeLen === 3 ? 4.8 : 5.4;
+    }
+    return codeLen >= 5 ? 5.0 : codeLen === 4 ? 5.8 : codeLen === 3 ? 6.8 : 7.6;
+  };
+
+  const renderCellText = (
+    text: string,
+    cx: number,
+    cy: number,
+    color: string,
+    fontSize: number
+  ) => (
+    <text
+      x={cx}
+      y={cy + fontSize * 0.35}
+      textAnchor="middle"
+      fill={getContrastTextColor(color)}
+      fontSize={fontSize}
+      fontWeight={700}
+      fontFamily="Inter, JetBrains Mono, sans-serif"
+      pointerEvents="none"
+    >
+      {text}
+    </text>
+  );
+
+  // 1 線：單一完整圓角方格
+  if (items.length <= 1) {
+    const item = items[0] ?? { key: 'fallback', code: 'ST', color: '#1E293B' };
+    const code = item.code.slice(0, 6);
+    const fs = fontSizeForRow(code.length, 1);
+    return (
+      <>
+        <rect
+          x={x0}
+          y={y0}
+          width={width}
+          height={height}
+          rx={rx}
+          fill={item.color}
+          stroke={outerBorder > 0 ? '#FFFFFF' : 'none'}
+          strokeWidth={outerBorder}
+        />
+        {renderCellText(code, 0, 0, item.color, fs)}
+      </>
+    );
+  }
+
+  // 外層純白底襯，提供俐落白邊且不擠壓內部分割色塊空間
+  const backing =
+    outerBorder > 0 ? (
+      <rect
+        x={x0 - outerBorder * 0.7}
+        y={y0 - outerBorder * 0.7}
+        width={width + outerBorder * 1.4}
+        height={height + outerBorder * 1.4}
+        rx={rx + outerBorder * 0.6}
+        fill="#FFFFFF"
+      />
+    ) : null;
+
+  // 2 線：單格內上下雙色分割（水平橫列最適合 3~5 碼編號清晰閱讀）
+  if (items.length === 2) {
+    const bandH = height / 2;
+    const topItem = items[0];
+    const bottomItem = items[1];
+    const topCode = topItem.code.slice(0, 6);
+    const bottomCode = bottomItem.code.slice(0, 6);
+    return (
+      <>
+        {backing}
+        <path
+          d={roundedRectPath(x0, y0, width, bandH, rx, rx, 0, 0)}
+          fill={topItem.color}
+        />
+        <path
+          d={roundedRectPath(x0, 0, width, bandH, 0, 0, rx, rx)}
+          fill={bottomItem.color}
+        />
+        <line
+          x1={x0}
+          y1={0}
+          x2={x0 + width}
+          y2={0}
+          stroke="#FFFFFF"
+          strokeWidth={dividerWidth}
+        />
+        {renderCellText(
+          topCode,
+          0,
+          -bandH / 2,
+          topItem.color,
+          fontSizeForRow(topCode.length, 2)
+        )}
+        {renderCellText(
+          bottomCode,
+          0,
+          bandH / 2,
+          bottomItem.color,
+          fontSizeForRow(bottomCode.length, 2)
+        )}
+      </>
+    );
+  }
+
+  // 3 線：單格內上中下三等分色塊
+  if (items.length === 3) {
+    const bandH = height / 3;
+    const [topItem, midItem, bottomItem] = items;
+    const topCode = topItem.code.slice(0, 6);
+    const midCode = midItem.code.slice(0, 6);
+    const bottomCode = bottomItem.code.slice(0, 6);
+    const y1 = y0 + bandH;
+    const y2 = y0 + bandH * 2;
+    return (
+      <>
+        {backing}
+        <path
+          d={roundedRectPath(x0, y0, width, bandH, rx, rx, 0, 0)}
+          fill={topItem.color}
+        />
+        <rect x={x0} y={y1} width={width} height={bandH} fill={midItem.color} />
+        <path
+          d={roundedRectPath(x0, y2, width, bandH, 0, 0, rx, rx)}
+          fill={bottomItem.color}
+        />
+        <line
+          x1={x0}
+          y1={y1}
+          x2={x0 + width}
+          y2={y1}
+          stroke="#FFFFFF"
+          strokeWidth={dividerWidth}
+        />
+        <line
+          x1={x0}
+          y1={y2}
+          x2={x0 + width}
+          y2={y2}
+          stroke="#FFFFFF"
+          strokeWidth={dividerWidth}
+        />
+        {renderCellText(
+          topCode,
+          0,
+          y0 + bandH / 2,
+          topItem.color,
+          fontSizeForRow(topCode.length, 3)
+        )}
+        {renderCellText(
+          midCode,
+          0,
+          0,
+          midItem.color,
+          fontSizeForRow(midCode.length, 3)
+        )}
+        {renderCellText(
+          bottomCode,
+          0,
+          y2 + bandH / 2,
+          bottomItem.color,
+          fontSizeForRow(bottomCode.length, 3)
+        )}
+      </>
+    );
+  }
+
+  // 4+ 線：單格內 2×2 四象限分割（取排序前 4 線）
+  const quad = items.slice(0, 4);
+  const cellW = width / 2;
+  const cellH = height / 2;
+  const cells: Array<{
+    item: BadgeCellItem;
+    d: string;
+    cx: number;
+    cy: number;
+  }> = [
+    {
+      item: quad[0],
+      d: roundedRectPath(x0, y0, cellW, cellH, rx, 0, 0, 0),
+      cx: -cellW / 2,
+      cy: -cellH / 2,
+    },
+    {
+      item: quad[1],
+      d: roundedRectPath(0, y0, cellW, cellH, 0, rx, 0, 0),
+      cx: cellW / 2,
+      cy: -cellH / 2,
+    },
+    {
+      item: quad[2],
+      d: roundedRectPath(x0, 0, cellW, cellH, 0, 0, 0, rx),
+      cx: -cellW / 2,
+      cy: cellH / 2,
+    },
+    {
+      item: quad[3],
+      d: roundedRectPath(0, 0, cellW, cellH, 0, 0, rx, 0),
+      cx: cellW / 2,
+      cy: cellH / 2,
+    },
+  ];
+
+  return (
+    <>
+      {backing}
+      {cells.map((cell) => (
+        <path key={cell.item.key} d={cell.d} fill={cell.item.color} />
+      ))}
+      <line
+        x1={x0}
+        y1={0}
+        x2={x0 + width}
+        y2={0}
+        stroke="#FFFFFF"
+        strokeWidth={dividerWidth}
+      />
+      <line
+        x1={0}
+        y1={y0}
+        x2={0}
+        y2={y0 + height}
+        stroke="#FFFFFF"
+        strokeWidth={dividerWidth}
+      />
+      {cells.map((cell) => {
+        const code = cell.item.code.slice(0, 5);
+        return (
+          <React.Fragment key={`t-${cell.item.key}`}>
+            {renderCellText(
+              code,
+              cell.cx,
+              cell.cy,
+              cell.item.color,
+              fontSizeForQuad(code.length)
+            )}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+/** 渲染單一 1×1 車站圖示（共 8 種經典軌道交通樣式，自動支援多線共點轉乘強化與純中性雙環轉乘） */
 export const StationSymbol: React.FC<{
   station: Station;
   passingLines: RailLine[];
@@ -55,9 +379,10 @@ export const StationSymbol: React.FC<{
   selectionHighlightKind = 'select',
   isEraseHover,
 }) => {
-  const primaryColor = passingLines[0]?.color ?? '#1E293B';
-  const secondaryColor = passingLines[1]?.color ?? null;
-  const isInterchange = passingLines.length >= 2;
+  const orderedLines = sortStationPassingLines(station, passingLines);
+  const primaryColor = orderedLines[0]?.color ?? '#1E293B';
+  const secondaryColor = orderedLines[1]?.color ?? null;
+  const isInterchange = orderedLines.length >= 2;
   const isTerminus = station.role === 'terminus';
 
   // 基礎 1×1 尺寸 = GRID_UNIT (32px)，依樣式微調視覺權重
@@ -82,11 +407,30 @@ export const StationSymbol: React.FC<{
               stroke="#0F172A"
               strokeWidth={isTerminus ? 3.4 : 2.8}
             />
-            {isInterchange && secondaryColor && (
-              <circle r={outerR * 0.36} fill={primaryColor} />
-            )}
           </>
         );
+
+      case 'interchange-ring': {
+        // 純中性黑白雙環轉乘站：完全不受經過線路顏色或圖層順序影響
+        const ringR = isTerminus ? outerR + 2.4 : outerR + 2.0;
+        return (
+          <>
+            <circle r={ringR + 2.6} fill="#FFFFFF" />
+            <circle
+              r={ringR}
+              fill="#FFFFFF"
+              stroke="#0F172A"
+              strokeWidth={isTerminus ? 3.4 : 3.0}
+            />
+            <circle
+              r={ringR * 0.48}
+              fill="#FFFFFF"
+              stroke="#0F172A"
+              strokeWidth={isTerminus ? 2.8 : 2.5}
+            />
+          </>
+        );
+      }
 
       case 'circle-line':
         return (
@@ -160,36 +504,45 @@ export const StationSymbol: React.FC<{
       }
 
       case 'badge': {
-        const size = GRID_UNIT * 0.92;
-        const text = (station.badgeCode || passingLines[0]?.code || 'ST').slice(0, 4);
-        const fontSize = text.length >= 4 ? 8.5 : text.length === 3 ? 9.5 : 10.5;
-        const textColor = getContrastTextColor(primaryColor);
-        return (
-          <>
-            <rect
-              x={-size / 2}
-              y={-size / 2}
-              width={size}
-              height={size}
-              rx={7}
-              fill={primaryColor}
-              stroke="#FFFFFF"
-              strokeWidth={2}
-            />
-            <text
-              x={0}
-              y={fontSize * 0.36}
-              textAnchor="middle"
-              fill={textColor}
-              fontSize={fontSize}
-              fontWeight={700}
-              fontFamily="Inter, JetBrains Mono, sans-serif"
-              pointerEvents="none"
-            >
-              {text}
-            </text>
-          </>
-        );
+        const resolved = resolveStationLineBadges(station, orderedLines);
+        const items: BadgeCellItem[] =
+          resolved.length > 0
+            ? resolved.map((b) => ({
+                key: b.lineId,
+                code: b.code,
+                color: b.color,
+              }))
+            : [
+                {
+                  key: 'standalone',
+                  code: (station.badgeCode.trim() || 'ST').toUpperCase(),
+                  color: '#1E293B',
+                },
+              ];
+
+        const count = items.length;
+        const size =
+          count <= 1
+            ? GRID_UNIT * 0.92
+            : count === 2
+              ? isTerminus
+                ? GRID_UNIT * 1.08
+                : GRID_UNIT * 1.02
+              : count === 3
+                ? isTerminus
+                  ? GRID_UNIT * 1.14
+                  : GRID_UNIT * 1.08
+                : isTerminus
+                  ? GRID_UNIT * 1.18
+                  : GRID_UNIT * 1.12;
+
+        return renderSplitBadgeBox(items, {
+          width: size,
+          height: size,
+          rx: count <= 1 ? 7 : 6.5,
+          outerBorder: 2,
+          dividerWidth: count === 2 ? 1.5 : 1.2,
+        });
       }
 
       case 'express-hollow':
@@ -234,6 +587,11 @@ export const StationSymbol: React.FC<{
       : selectionHighlightKind === 'transfer'
         ? 'rgba(124, 58, 237, 0.18)'
         : 'none';
+  const highlightRadius =
+    station.style === 'interchange-ring' ||
+    (station.style === 'badge' && orderedLines.length >= 2)
+      ? GRID_UNIT * 0.72
+      : GRID_UNIT * 0.64;
 
   return (
     <>
@@ -241,7 +599,7 @@ export const StationSymbol: React.FC<{
       {isSelected && (
         <circle
           data-export-exclude="true"
-          r={GRID_UNIT * 0.64}
+          r={highlightRadius}
           fill={highlightFill}
           stroke={highlightStroke}
           strokeWidth={selectionHighlightKind === 'select' ? 2 : 2.5}
@@ -252,7 +610,7 @@ export const StationSymbol: React.FC<{
       {isEraseHover && (
         <circle
           data-export-exclude="true"
-          r={GRID_UNIT * 0.62}
+          r={highlightRadius - 0.6}
           fill="rgba(225, 29, 72, 0.2)"
           stroke="#E11D48"
           strokeWidth={2.2}
@@ -535,7 +893,8 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               members.map((st) => {
                 const wx = st.x * GRID_UNIT;
                 const wy = st.y * GRID_UNIT;
-                const passingLines = passingLinesById.get(st.id) ?? [];
+                const rawPassing = passingLinesById.get(st.id) ?? [];
+                const passingLines = sortStationPassingLines(st, rawPassing);
                 const primaryColor = passingLines[0]?.color ?? '#475569';
                 const secondaryColor = passingLines[1]?.color ?? null;
 
@@ -568,15 +927,22 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                   );
                 }
 
-                // show-badges：於成員站點內繪製高對比圓角路線編號小徽章
-                const codeText = (
-                  st.badgeCode ||
-                  passingLines[0]?.code ||
-                  'ST'
-                ).slice(0, 4);
-                const fontSize =
-                  codeText.length >= 4 ? 7.2 : codeText.length === 3 ? 8 : 8.8;
-                const textColor = getContrastTextColor(primaryColor);
+                // show-badges：於成員站點內繪製高對比圓角路線編號小徽章（同點多線亦自動分割顯示）
+                const resolved = resolveStationLineBadges(st, passingLines);
+                const items: BadgeCellItem[] =
+                  resolved.length > 0
+                    ? resolved.map((b) => ({
+                        key: b.lineId,
+                        code: b.code,
+                        color: b.color,
+                      }))
+                    : [
+                        {
+                          key: 'standalone',
+                          code: (st.badgeCode.trim() || 'ST').toUpperCase(),
+                          color: '#475569',
+                        },
+                      ];
 
                 return (
                   <g
@@ -584,25 +950,14 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                     transform={`translate(${wx}, ${wy})`}
                     pointerEvents="none"
                   >
-                    <rect
-                      x={-10.5}
-                      y={-8.8}
-                      width={21}
-                      height={17.6}
-                      rx={4.8}
-                      fill={primaryColor}
-                    />
-                    <text
-                      x={0}
-                      y={fontSize * 0.36}
-                      textAnchor="middle"
-                      fill={textColor}
-                      fontSize={fontSize}
-                      fontWeight={700}
-                      fontFamily="Inter, JetBrains Mono, sans-serif"
-                    >
-                      {codeText}
-                    </text>
+                    {renderSplitBadgeBox(items, {
+                      width: items.length <= 1 ? 21 : 21.6,
+                      height: items.length <= 1 ? 17.6 : items.length === 2 ? 19.6 : 21,
+                      rx: items.length <= 1 ? 4.8 : 4.4,
+                      outerBorder: 0,
+                      dividerWidth: 1,
+                      compact: true,
+                    })}
                   </g>
                 );
               })}

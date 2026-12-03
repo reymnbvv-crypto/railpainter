@@ -1337,7 +1337,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       x: stationSnapPreview.point.x,
       y: stationSnapPreview.point.y,
       style: defaultStationStyle,
-      badgeCode: stationSnapPreview.passingLines[0]?.code || 'ST',
+      badgeCode: stationSnapPreview.passingLines.length > 0 ? '' : 'ST',
       role: 'normal',
       groupId: null,
       label: createDefaultLabel(''),
