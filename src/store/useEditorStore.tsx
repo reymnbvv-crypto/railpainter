@@ -32,8 +32,12 @@ import type {
   EditorTool,
   GridPoint,
   GridSnapStep,
+  LegendWidgetConfig,
+  MapCornerSlot,
   MapSettings,
   MapThemePreset,
+  MapWidgetKey,
+  NorthArrowConfig,
   ProjectData,
   RailLine,
   RailPath,
@@ -43,6 +47,7 @@ import type {
   StationGroup,
   StationLabel,
   StationVisualStyle,
+  TitleBlockConfig,
   TransferFrame,
   TransferFrameType,
   Viewport,
@@ -80,6 +85,7 @@ import {
   suggestBestLabelAnchor,
   type StationSpanHit,
 } from '../utils/stationGeometry';
+import { computeCornerSnapPosition } from '../utils/widgetGeometry';
 
 const MAX_HISTORY = 80;
 
@@ -91,6 +97,7 @@ const EMPTY_SELECTION: SelectionState = {
   transferFrameIds: [],
   crossingKey: null,
   backdropIds: [],
+  widgetKey: null,
 };
 
 function pruneCrossingOverridesByPaths(
@@ -718,6 +725,22 @@ export interface EditorContextValue {
   deleteBackdropShape: (shapeId: string) => void;
   moveBackdropOrder: (shapeId: string, direction: 'up' | 'down') => void;
   deleteBackdropVertex: (shapeId: string, vertexIndex: number) => void;
+  /** 世界座標版面元件（自動圖例、標題框、指北針）更新、開關與四角一鍵貼齊 */
+  updateLegendWidget: (
+    patch: Partial<LegendWidgetConfig>,
+    recordHistory?: boolean
+  ) => void;
+  updateTitleBlock: (
+    patch: Partial<TitleBlockConfig>,
+    recordHistory?: boolean
+  ) => void;
+  updateNorthArrow: (
+    patch: Partial<NorthArrowConfig>,
+    recordHistory?: boolean
+  ) => void;
+  toggleWidgetVisible: (widgetKey: MapWidgetKey) => void;
+  snapWidgetToCorner: (widgetKey: MapWidgetKey, corner: MapCornerSlot) => void;
+  hideWidget: (widgetKey: MapWidgetKey) => void;
   /** 一鍵套用地圖風格預設集 */
   applyThemePreset: (preset: MapThemePreset) => void;
   /** 載入外部驗證後的專案資料（支援 Ctrl+Z 復原） */
@@ -1851,6 +1874,147 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     []
   );
 
+  const updateLegendWidget = useCallback(
+    (patch: Partial<LegendWidgetConfig>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => ({
+        ...prev,
+        mapWidgets: {
+          ...prev.mapWidgets,
+          legend: { ...prev.mapWidgets.legend, ...patch },
+        },
+      });
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const updateTitleBlock = useCallback(
+    (patch: Partial<TitleBlockConfig>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => ({
+        ...prev,
+        mapWidgets: {
+          ...prev.mapWidgets,
+          titleBlock: { ...prev.mapWidgets.titleBlock, ...patch },
+        },
+      });
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const updateNorthArrow = useCallback(
+    (patch: Partial<NorthArrowConfig>, recordHistory = true) => {
+      const applyPatch = (prev: ProjectData): ProjectData => ({
+        ...prev,
+        mapWidgets: {
+          ...prev.mapWidgets,
+          northArrow: { ...prev.mapWidgets.northArrow, ...patch },
+        },
+      });
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyPatch });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
+      }
+    },
+    []
+  );
+
+  const toggleWidgetVisible = useCallback((widgetKey: MapWidgetKey) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const current = prev.mapWidgets[widgetKey];
+        const nextVisible = !current.visible;
+        if (widgetKey === 'titleBlock') {
+          const syncedTitle =
+            nextVisible &&
+            prev.mapWidgets.titleBlock.title === '未命名軌道線網圖' &&
+            prev.settings.projectName.trim()
+              ? prev.settings.projectName.trim()
+              : prev.mapWidgets.titleBlock.title;
+          return {
+            ...prev,
+            mapWidgets: {
+              ...prev.mapWidgets,
+              titleBlock: {
+                ...prev.mapWidgets.titleBlock,
+                visible: nextVisible,
+                title: syncedTitle,
+              },
+            },
+          };
+        }
+        return {
+          ...prev,
+          mapWidgets: {
+            ...prev.mapWidgets,
+            [widgetKey]: {
+              ...current,
+              visible: nextVisible,
+            },
+          },
+        };
+      },
+    });
+  }, []);
+
+  const snapWidgetToCorner = useCallback(
+    (widgetKey: MapWidgetKey, corner: MapCornerSlot) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        nextSelection: {
+          ...EMPTY_SELECTION,
+          widgetKey,
+        },
+        updater: (prev) => {
+          const pos = computeCornerSnapPosition(prev, widgetKey, corner);
+          return {
+            ...prev,
+            mapWidgets: {
+              ...prev.mapWidgets,
+              [widgetKey]: {
+                ...prev.mapWidgets[widgetKey],
+                visible: true,
+                x: pos.x,
+                y: pos.y,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const hideWidget = useCallback((widgetKey: MapWidgetKey) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      nextSelection: EMPTY_SELECTION,
+      updater: (prev) => {
+        if (!prev.mapWidgets[widgetKey].visible) return prev;
+        return {
+          ...prev,
+          mapWidgets: {
+            ...prev.mapWidgets,
+            [widgetKey]: {
+              ...prev.mapWidgets[widgetKey],
+              visible: false,
+            },
+          },
+        };
+      },
+    });
+  }, []);
+
   const applyThemePreset = useCallback((preset: MapThemePreset) => {
     dispatch({ type: 'APPLY_THEME_PRESET', preset });
   }, []);
@@ -2008,6 +2172,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteBackdropShape,
       moveBackdropOrder,
       deleteBackdropVertex,
+      updateLegendWidget,
+      updateTitleBlock,
+      updateNorthArrow,
+      toggleWidgetVisible,
+      snapWidgetToCorner,
+      hideWidget,
       applyThemePreset,
       importProject,
       newBlankProject,
@@ -2083,6 +2253,12 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteBackdropShape,
       moveBackdropOrder,
       deleteBackdropVertex,
+      updateLegendWidget,
+      updateTitleBlock,
+      updateNorthArrow,
+      toggleWidgetVisible,
+      snapWidgetToCorner,
+      hideWidget,
       applyThemePreset,
       importProject,
       newBlankProject,

@@ -1,4 +1,5 @@
 import type { ProjectData, RailLine, StationLabel } from '../types/map';
+import { createDefaultMapWidgets } from '../utils/widgetGeometry';
 
 export interface ColorSwatch {
   name: string;
@@ -623,5 +624,6 @@ export function createInitialProject(): ProjectData {
     transferFrames: createShowcaseTransferFrames(),
     crossingOverrides: {},
     backdropShapes: {},
+    mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
   };
 }

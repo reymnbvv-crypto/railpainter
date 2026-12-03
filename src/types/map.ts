@@ -263,6 +263,80 @@ export interface MapSettings {
   themePreset: MapThemePreset;
 }
 
+/** 畫布四角一鍵貼齊方位（↖ 左上 / ↗ 右上 / ↙ 左下 / ↘ 右下） */
+export type MapCornerSlot = 'TL' | 'TR' | 'BL' | 'BR';
+
+/** 世界座標版面元件識別鍵 */
+export type MapWidgetKey = 'legend' | 'titleBlock' | 'northArrow';
+
+/** 圖例排版樣式：單欄／雙欄／三欄／橫排 */
+export type LegendLayoutMode = '1-col' | '2-col' | '3-col' | 'horizontal';
+
+/** 圖例線條寬度呈現模式：uniform 統一等寬 / proportional 依路線真實線寬比例 */
+export type LegendLineWidthMode = 'uniform' | 'proportional';
+
+/** 版面元件卡片外觀風格 */
+export type MapWidgetCardStyle = 'card' | 'minimal' | 'accent';
+
+/** 指北針視覺樣式 */
+export type NorthArrowStyle = 'classic' | 'minimal' | 'compass';
+
+/** 自動圖例設定（世界座標網格點 x, y 為左上角錨點） */
+export interface LegendWidgetConfig {
+  visible: boolean;
+  x: number;
+  y: number;
+  title: string;
+  subTitle: string;
+  layout: LegendLayoutMode;
+  lineWidthMode: LegendLineWidthMode;
+  /** 僅列出畫布中已有路徑之可見路線（無路徑時自動回退列出全部可見路線） */
+  onlyUsedLines: boolean;
+  /** 是否顯示路線副名稱（英文／外語） */
+  showSubNames: boolean;
+  /** 是否顯示路線代號徽章 */
+  showLineCodes: boolean;
+  /** 是否顯示車站與轉乘符號說明區（Symbol Key） */
+  showSymbolKey: boolean;
+  cardStyle: MapWidgetCardStyle;
+  /** 整體縮放倍率（0.75 ~ 1.5） */
+  scale: number;
+}
+
+/** 線網標題框設定（世界座標網格點 x, y 為左上角錨點） */
+export interface TitleBlockConfig {
+  visible: boolean;
+  x: number;
+  y: number;
+  title: string;
+  subtitle: string;
+  metaNote: string;
+  cardStyle: MapWidgetCardStyle;
+  accentColor: string;
+  /** 整體縮放倍率（0.75 ~ 1.6） */
+  scale: number;
+}
+
+/** 指北針設定（世界座標網格點 x, y 為左上角錨點） */
+export interface NorthArrowConfig {
+  visible: boolean;
+  x: number;
+  y: number;
+  style: NorthArrowStyle;
+  /** 旋轉角度（度，0 = 正北朝上，-180 ~ 180） */
+  rotation: number;
+  showCard: boolean;
+  /** 整體縮放倍率（0.7 ~ 1.6） */
+  scale: number;
+}
+
+/** 世界座標版面元件集合（自動圖例、標題框與指北針） */
+export interface MapWidgetsConfig {
+  legend: LegendWidgetConfig;
+  titleBlock: TitleBlockConfig;
+  northArrow: NorthArrowConfig;
+}
+
 /** 完整可序列化之 RailPainter 專案資料 */
 export interface ProjectData {
   version: number;
@@ -276,6 +350,8 @@ export interface ProjectData {
   crossingOverrides: Record<string, CrossingOverride>;
   /** 8 方位河流、水域與地理區塊底圖集合 */
   backdropShapes: Record<string, BackdropShape>;
+  /** 可開關之世界座標圖例、線網標題框與指北針設定 */
+  mapWidgets: MapWidgetsConfig;
 }
 
 /** 編輯器主要工具 */
@@ -312,4 +388,6 @@ export interface SelectionState {
   crossingKey?: string | null;
   /** 目前選取之水域／地理底圖元素 ID */
   backdropIds?: string[];
+  /** 目前選取之世界座標版面元件鍵（圖例／標題框／指北針） */
+  widgetKey?: MapWidgetKey | null;
 }

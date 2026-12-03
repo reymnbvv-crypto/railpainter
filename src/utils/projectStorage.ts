@@ -8,10 +8,15 @@ import type {
   LabelAnchor,
   LabelAuxIcon,
   LabelOrientation,
+  LegendLayoutMode,
+  LegendLineWidthMode,
   LineVisualStyle,
   LineWidthScale,
   MapSettings,
   MapThemePreset,
+  MapWidgetCardStyle,
+  MapWidgetsConfig,
+  NorthArrowStyle,
   ProjectData,
   RailLine,
   RailPath,
@@ -24,6 +29,7 @@ import type {
   TransferFrame,
   TransferFrameType,
 } from '../types/map';
+import { createDefaultMapWidgets } from './widgetGeometry';
 
 /** localStorage 自動暫存鍵名 */
 export const AUTOSAVE_STORAGE_KEY = 'railpainter_autosave_v1';
@@ -66,6 +72,26 @@ const VALID_TRANSFER_FRAME_TYPES: TransferFrameType[] = [
   'connector-dashed',
 ];
 const VALID_THEME_PRESETS: MapThemePreset[] = ['taipei', 'tokyo', 'mtr', 'minimal'];
+const VALID_LEGEND_LAYOUTS: LegendLayoutMode[] = [
+  '1-col',
+  '2-col',
+  '3-col',
+  'horizontal',
+];
+const VALID_LEGEND_LINE_WIDTH_MODES: LegendLineWidthMode[] = [
+  'uniform',
+  'proportional',
+];
+const VALID_WIDGET_CARD_STYLES: MapWidgetCardStyle[] = [
+  'card',
+  'minimal',
+  'accent',
+];
+const VALID_NORTH_ARROW_STYLES: NorthArrowStyle[] = [
+  'classic',
+  'minimal',
+  'compass',
+];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -147,6 +173,7 @@ export function createBlankProject(): ProjectData {
     transferFrames: {},
     crossingOverrides: {},
     backdropShapes: {},
+    mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
   };
 }
 
@@ -584,6 +611,121 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     }
   }
 
+  // 正規化世界座標版面元件（自動圖例、線網標題框、指北針，完整相容 V1／V2A～2C 專案）
+  const defaultWidgets = createDefaultMapWidgets(settings.projectName);
+  const rawWidgets = isPlainObject(raw.mapWidgets) ? raw.mapWidgets : {};
+  const rawLegend = isPlainObject(rawWidgets.legend) ? rawWidgets.legend : {};
+  const rawTitle = isPlainObject(rawWidgets.titleBlock)
+    ? rawWidgets.titleBlock
+    : {};
+  const rawNorth = isPlainObject(rawWidgets.northArrow)
+    ? rawWidgets.northArrow
+    : {};
+
+  const mapWidgets: MapWidgetsConfig = {
+    legend: {
+      visible:
+        typeof rawLegend.visible === 'boolean'
+          ? rawLegend.visible
+          : defaultWidgets.legend.visible,
+      x: isFiniteNumber(rawLegend.x) ? rawLegend.x : defaultWidgets.legend.x,
+      y: isFiniteNumber(rawLegend.y) ? rawLegend.y : defaultWidgets.legend.y,
+      title:
+        typeof rawLegend.title === 'string'
+          ? rawLegend.title
+          : defaultWidgets.legend.title,
+      subTitle:
+        typeof rawLegend.subTitle === 'string'
+          ? rawLegend.subTitle
+          : defaultWidgets.legend.subTitle,
+      layout: VALID_LEGEND_LAYOUTS.includes(rawLegend.layout as LegendLayoutMode)
+        ? (rawLegend.layout as LegendLayoutMode)
+        : defaultWidgets.legend.layout,
+      lineWidthMode: VALID_LEGEND_LINE_WIDTH_MODES.includes(
+        rawLegend.lineWidthMode as LegendLineWidthMode
+      )
+        ? (rawLegend.lineWidthMode as LegendLineWidthMode)
+        : defaultWidgets.legend.lineWidthMode,
+      onlyUsedLines:
+        typeof rawLegend.onlyUsedLines === 'boolean'
+          ? rawLegend.onlyUsedLines
+          : defaultWidgets.legend.onlyUsedLines,
+      showSubNames:
+        typeof rawLegend.showSubNames === 'boolean'
+          ? rawLegend.showSubNames
+          : defaultWidgets.legend.showSubNames,
+      showLineCodes:
+        typeof rawLegend.showLineCodes === 'boolean'
+          ? rawLegend.showLineCodes
+          : defaultWidgets.legend.showLineCodes,
+      showSymbolKey:
+        typeof rawLegend.showSymbolKey === 'boolean'
+          ? rawLegend.showSymbolKey
+          : defaultWidgets.legend.showSymbolKey,
+      cardStyle: VALID_WIDGET_CARD_STYLES.includes(
+        rawLegend.cardStyle as MapWidgetCardStyle
+      )
+        ? (rawLegend.cardStyle as MapWidgetCardStyle)
+        : defaultWidgets.legend.cardStyle,
+      scale: isFiniteNumber(rawLegend.scale)
+        ? Math.min(1.5, Math.max(0.75, rawLegend.scale))
+        : defaultWidgets.legend.scale,
+    },
+    titleBlock: {
+      visible:
+        typeof rawTitle.visible === 'boolean'
+          ? rawTitle.visible
+          : defaultWidgets.titleBlock.visible,
+      x: isFiniteNumber(rawTitle.x) ? rawTitle.x : defaultWidgets.titleBlock.x,
+      y: isFiniteNumber(rawTitle.y) ? rawTitle.y : defaultWidgets.titleBlock.y,
+      title:
+        typeof rawTitle.title === 'string'
+          ? rawTitle.title
+          : defaultWidgets.titleBlock.title,
+      subtitle:
+        typeof rawTitle.subtitle === 'string'
+          ? rawTitle.subtitle
+          : defaultWidgets.titleBlock.subtitle,
+      metaNote:
+        typeof rawTitle.metaNote === 'string'
+          ? rawTitle.metaNote
+          : defaultWidgets.titleBlock.metaNote,
+      cardStyle: VALID_WIDGET_CARD_STYLES.includes(
+        rawTitle.cardStyle as MapWidgetCardStyle
+      )
+        ? (rawTitle.cardStyle as MapWidgetCardStyle)
+        : defaultWidgets.titleBlock.cardStyle,
+      accentColor:
+        typeof rawTitle.accentColor === 'string' && rawTitle.accentColor
+          ? rawTitle.accentColor
+          : defaultWidgets.titleBlock.accentColor,
+      scale: isFiniteNumber(rawTitle.scale)
+        ? Math.min(1.6, Math.max(0.75, rawTitle.scale))
+        : defaultWidgets.titleBlock.scale,
+    },
+    northArrow: {
+      visible:
+        typeof rawNorth.visible === 'boolean'
+          ? rawNorth.visible
+          : defaultWidgets.northArrow.visible,
+      x: isFiniteNumber(rawNorth.x) ? rawNorth.x : defaultWidgets.northArrow.x,
+      y: isFiniteNumber(rawNorth.y) ? rawNorth.y : defaultWidgets.northArrow.y,
+      style: VALID_NORTH_ARROW_STYLES.includes(rawNorth.style as NorthArrowStyle)
+        ? (rawNorth.style as NorthArrowStyle)
+        : defaultWidgets.northArrow.style,
+      rotation: isFiniteNumber(rawNorth.rotation)
+        ? Math.min(180, Math.max(-180, rawNorth.rotation))
+        : defaultWidgets.northArrow.rotation,
+      showCard:
+        typeof rawNorth.showCard === 'boolean'
+          ? rawNorth.showCard
+          : defaultWidgets.northArrow.showCard,
+      scale: isFiniteNumber(rawNorth.scale)
+        ? Math.min(1.6, Math.max(0.7, rawNorth.scale))
+        : defaultWidgets.northArrow.scale,
+    },
+  };
+
   return {
     ok: true,
     project: {
@@ -596,6 +738,7 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       transferFrames,
       crossingOverrides,
       backdropShapes,
+      mapWidgets,
     },
   };
 }

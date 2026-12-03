@@ -1,6 +1,11 @@
 import type { ProjectData } from '../types/map';
 import { GRID_UNIT } from './grid';
 import { sanitizeFilename } from './projectStorage';
+import {
+  computeLegendLayout,
+  computeNorthArrowLayout,
+  computeTitleBlockLayout,
+} from './widgetGeometry';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
@@ -14,6 +19,7 @@ export const EXPORT_LAYER_IDS = [
   'layer-stations',
   'layer-transfer-fg',
   'layer-labels',
+  'layer-widgets',
 ] as const;
 
 export type ExportPngScale = 1 | 2 | 3 | 4;
@@ -97,7 +103,9 @@ export function computeExportContentBounds(
               ? Math.ceil(GRID_UNIT * 0.72)
               : layerId === 'layer-labels'
                 ? 8
-                : 10;
+                : layerId === 'layer-widgets'
+                  ? 6
+                  : 10;
 
         minX = Math.min(minX, bbox.x - strokeBuffer);
         minY = Math.min(minY, bbox.y - strokeBuffer);
@@ -147,6 +155,39 @@ export function computeExportContentBounds(
       maxX = Math.max(maxX, wx + GRID_UNIT * 2);
       maxY = Math.max(maxY, wy + GRID_UNIT * 1.5);
       hasAny = true;
+    }
+    const widgets = project.mapWidgets;
+    if (widgets) {
+      if (widgets.legend.visible) {
+        const lm = computeLegendLayout(project, widgets.legend);
+        const wx = widgets.legend.x * GRID_UNIT;
+        const wy = widgets.legend.y * GRID_UNIT;
+        minX = Math.min(minX, wx - 4);
+        minY = Math.min(minY, wy - 4);
+        maxX = Math.max(maxX, wx + lm.widthPx + 4);
+        maxY = Math.max(maxY, wy + lm.heightPx + 4);
+        hasAny = true;
+      }
+      if (widgets.titleBlock.visible) {
+        const tm = computeTitleBlockLayout(widgets.titleBlock);
+        const wx = widgets.titleBlock.x * GRID_UNIT;
+        const wy = widgets.titleBlock.y * GRID_UNIT;
+        minX = Math.min(minX, wx - 4);
+        minY = Math.min(minY, wy - 4);
+        maxX = Math.max(maxX, wx + tm.widthPx + 4);
+        maxY = Math.max(maxY, wy + tm.heightPx + 4);
+        hasAny = true;
+      }
+      if (widgets.northArrow.visible) {
+        const nm = computeNorthArrowLayout(widgets.northArrow);
+        const wx = widgets.northArrow.x * GRID_UNIT;
+        const wy = widgets.northArrow.y * GRID_UNIT;
+        minX = Math.min(minX, wx - 4);
+        minY = Math.min(minY, wy - 4);
+        maxX = Math.max(maxX, wx + nm.widthPx + 4);
+        maxY = Math.max(maxY, wy + nm.heightPx + 4);
+        hasAny = true;
+      }
     }
   }
 
