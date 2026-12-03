@@ -23,6 +23,7 @@ const TOOL_HOTKEYS: Record<string, EditorTool> = {
   m: 'merge',
   t: 'transfer-frame',
   w: 'backdrop',
+  a: 'annotation',
 };
 
 export interface ToastNotice {
@@ -66,6 +67,7 @@ const EditorWorkspace: React.FC = () => {
     deleteTransferFrame,
     deleteBackdropShape,
     hideWidget,
+    deleteTextAnnotation,
     importProject,
     newBlankProject,
   } = useEditorStore();
@@ -196,11 +198,18 @@ const EditorWorkspace: React.FC = () => {
         return;
       }
 
-      // 選取模式下按 Delete 刪除目前選中之轉乘框、合併站群、車站、路徑、底圖或隱藏版面元件
+      // 選取模式下按 Delete 刪除目前選中之元素或隱藏版面元件
       if (e.key === 'Delete' && state.activeTool === 'select') {
         if (state.selection.widgetKey) {
           e.preventDefault();
           hideWidget(state.selection.widgetKey);
+          return;
+        }
+        if ((state.selection.annotationIds?.length ?? 0) > 0) {
+          e.preventDefault();
+          state.selection.annotationIds?.forEach((aid) =>
+            deleteTextAnnotation(aid)
+          );
           return;
         }
         if (state.selection.transferFrameIds.length > 0) {
@@ -299,12 +308,14 @@ const EditorWorkspace: React.FC = () => {
     state.selection.transferFrameIds,
     state.selection.backdropIds,
     state.selection.widgetKey,
+    state.selection.annotationIds,
     deletePath,
     deleteStations,
     deleteStationGroup,
     deleteTransferFrame,
     deleteBackdropShape,
     hideWidget,
+    deleteTextAnnotation,
   ]);
 
   return (

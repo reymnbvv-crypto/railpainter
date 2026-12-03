@@ -8,6 +8,7 @@ import {
   MousePointer2,
   Scissors,
   Spline,
+  Type,
   Waves,
 } from 'lucide-react';
 import { useEditorStore } from '../store/useEditorStore';
@@ -86,6 +87,13 @@ const TOOL_ITEMS: ToolItem[] = [
     label: '8 方位水域、河流與地理區塊',
     shortcut: 'W',
     icon: <Waves size={18} />,
+    group: 'environment',
+  },
+  {
+    id: 'annotation',
+    label: '地理浮水印與自由文字標註',
+    shortcut: 'A',
+    icon: <Type size={18} />,
     group: 'environment',
   },
 ];

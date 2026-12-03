@@ -52,9 +52,14 @@ import type {
   StationLabel,
   StationRole,
   StationVisualStyle,
+  TextAnnotationAlign,
   TitleBlockConfig,
   TransferFrameType,
 } from '../types/map';
+import {
+  OCTILINEAR_ROTATIONS,
+  TEXT_ANNOTATION_PRESETS,
+} from '../utils/annotationGeometry';
 import { BACKDROP_STYLE_PRESETS } from '../utils/backdropGeometry';
 import { detectNonStationCrossings } from '../utils/crossingGeometry';
 import {
@@ -994,6 +999,13 @@ export const InspectorPanel: React.FC = () => {
     toggleWidgetVisible,
     snapWidgetToCorner,
     hideWidget,
+    setDefaultAnnotationPreset,
+    setDefaultAnnotationLayer,
+    setDefaultAnnotationRotation,
+    updateTextAnnotation,
+    applyAnnotationPreset,
+    duplicateTextAnnotation,
+    deleteTextAnnotation,
     applyThemePreset,
     clearSelection,
     loadShowcase,
@@ -1014,17 +1026,27 @@ export const InspectorPanel: React.FC = () => {
     crossingOverrides,
     backdropShapes,
     mapWidgets,
+    textAnnotations,
   } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
   const displayBackdrops = Object.values(backdropShapes).sort(
     (a, b) => b.zIndex - a.zIndex
   );
+  const displayAnnotations = Object.values(textAnnotations).sort((a, b) => {
+    if (a.layer !== b.layer) return a.layer === 'fg' ? -1 : 1;
+    return a.text.localeCompare(b.text, 'zh-Hant');
+  });
   const activeLine = lines[state.activeLineId] ?? displayLines[0] ?? null;
 
   const selectedBackdrop =
     (state.selection.backdropIds?.length ?? 0) === 1
       ? backdropShapes[state.selection.backdropIds![0]] ?? null
+      : null;
+
+  const selectedAnnotation =
+    (state.selection.annotationIds?.length ?? 0) === 1
+      ? textAnnotations[state.selection.annotationIds![0]] ?? null
       : null;
 
   const selectedWidgetKey: MapWidgetKey | null =
@@ -1207,9 +1229,14 @@ export const InspectorPanel: React.FC = () => {
           onClick={() => setActiveTab('layout')}
         >
           底圖與圖例
-          {displayBackdrops.length + enabledWidgetCount > 0 && (
+          {displayBackdrops.length +
+            enabledWidgetCount +
+            displayAnnotations.length >
+            0 && (
             <span className="tab-count">
-              {displayBackdrops.length + enabledWidgetCount}
+              {displayBackdrops.length +
+                enabledWidgetCount +
+                displayAnnotations.length}
             </span>
           )}
         </button>
@@ -1253,6 +1280,504 @@ export const InspectorPanel: React.FC = () => {
                   onUpdateTitle={updateTitleBlock}
                   onUpdateNorth={updateNorthArrow}
                 />
+              </section>
+            )}
+
+            {/* 0A. 地理浮水印與自由文字標註工具 (A) 筆刷設定卡片 */}
+            {state.activeTool === 'annotation' && (
+              <section className="panel-section context-card is-emerald-card">
+                <div className="panel-heading">
+                  <span>地理浮水印與文字標註工具（A）</span>
+                </div>
+
+                <div className="stacked-field">
+                  <span>目標圖層位置</span>
+                  <div className="chip-row">
+                    <button
+                      id="btn-ann-brush-bg"
+                      type="button"
+                      className={`mini-chip ${
+                        state.defaultAnnotationLayer === 'bg' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setDefaultAnnotationLayer('bg')}
+                    >
+                      底層浮水印（水域上・路線下）
+                    </button>
+                    <button
+                      id="btn-ann-brush-fg"
+                      type="button"
+                      className={`mini-chip ${
+                        state.defaultAnnotationLayer === 'fg' ? 'is-active' : ''
+                      }`}
+                      onClick={() => setDefaultAnnotationLayer('fg')}
+                    >
+                      頂層註解（路線之上）
+                    </button>
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>快速樣式預設</span>
+                  <div className="backdrop-preset-grid">
+                    {TEXT_ANNOTATION_PRESETS.map((preset) => {
+                      const isActive = state.defaultAnnotationPreset === preset.id;
+                      return (
+                        <button
+                          key={`ann-brush-${preset.id}`}
+                          id={`btn-ann-preset-${preset.id}`}
+                          type="button"
+                          className={`backdrop-preset-btn ${
+                            isActive ? 'is-active' : ''
+                          }`}
+                          title={`${preset.label} · ${preset.shortDesc}`}
+                          onClick={() => setDefaultAnnotationPreset(preset.id)}
+                        >
+                          <span
+                            className="backdrop-swatch-chip"
+                            style={{
+                              backgroundColor: preset.pillEnabled
+                                ? preset.pillColor
+                                : preset.color,
+                              borderColor: 'rgba(15, 23, 42, 0.2)',
+                            }}
+                          />
+                          <span className="backdrop-preset-label">
+                            {preset.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>8 方位預置角度（按 Tab / F 循環旋轉）</span>
+                  <div className="chip-row">
+                    {OCTILINEAR_ROTATIONS.map((rot) => (
+                      <button
+                        key={`ann-rot-brush-${rot.deg}`}
+                        type="button"
+                        className={`mini-chip ${
+                          state.defaultAnnotationRotation === rot.deg
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        onClick={() => setDefaultAnnotationRotation(rot.deg)}
+                      >
+                        {rot.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="micro-tip">
+                  點擊畫布任意位置即可放置文字並立即編輯；河川／海域浮水印建議選「底層」並按 Tab 旋轉 ±45° 貼合河道。
+                </div>
+              </section>
+            )}
+
+            {/* 0AN. 選中單一地理浮水印／自由文字標註編輯卡片 */}
+            {selectedAnnotation && (
+              <section className="panel-section context-card is-emerald-card">
+                <div className="panel-heading">
+                  <span>
+                    編輯
+                    {selectedAnnotation.layer === 'bg'
+                      ? '底層地理浮水印'
+                      : '頂層自由文字'}
+                  </span>
+                  <div className="line-row-actions">
+                    <button
+                      type="button"
+                      className="row-icon-btn"
+                      title="複製此文字標註"
+                      onClick={() =>
+                        duplicateTextAnnotation(selectedAnnotation.id)
+                      }
+                    >
+                      <Copy size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="row-icon-btn is-danger"
+                      title="刪除此文字標註 (Delete)"
+                      onClick={() =>
+                        deleteTextAnnotation(selectedAnnotation.id)
+                      }
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {selectedAnnotation.layer === 'bg' && settings.lockBackdrop && (
+                  <div className="global-override-banner">
+                    底圖已鎖定（畫布上無法直接拖曳底層浮水印）。
+                    <button
+                      type="button"
+                      className="link-reset-btn"
+                      style={{ marginLeft: 6 }}
+                      onClick={() =>
+                        updateSettings({ lockBackdrop: false }, false)
+                      }
+                    >
+                      解鎖底圖
+                    </button>
+                  </div>
+                )}
+
+                <label className="stacked-field">
+                  <span>主文字內容（支援 Enter 換行）</span>
+                  <textarea
+                    id="input-annotation-text"
+                    className="text-input annotation-textarea"
+                    rows={2}
+                    value={selectedAnnotation.text}
+                    onChange={(e) =>
+                      updateTextAnnotation(
+                        selectedAnnotation.id,
+                        { text: e.target.value },
+                        false
+                      )
+                    }
+                  />
+                </label>
+
+                <label className="stacked-field">
+                  <span>副文字（英文／羅馬拼音，選填）</span>
+                  <input
+                    id="input-annotation-subtext"
+                    type="text"
+                    className="text-input"
+                    placeholder="例如 Tamsui River / Xinyi Dist."
+                    value={selectedAnnotation.subText}
+                    onChange={(e) =>
+                      updateTextAnnotation(
+                        selectedAnnotation.id,
+                        { subText: e.target.value },
+                        false
+                      )
+                    }
+                  />
+                </label>
+
+                <div className="stacked-field">
+                  <span>套用快速樣式</span>
+                  <div className="backdrop-preset-grid">
+                    {TEXT_ANNOTATION_PRESETS.map((preset) => (
+                      <button
+                        key={`ann-apply-${preset.id}`}
+                        type="button"
+                        className="backdrop-preset-btn"
+                        title={`套用「${preset.label}」字體與圖層樣式`}
+                        onClick={() =>
+                          applyAnnotationPreset(
+                            selectedAnnotation.id,
+                            preset.id
+                          )
+                        }
+                      >
+                        <span
+                          className="backdrop-swatch-chip"
+                          style={{
+                            backgroundColor: preset.pillEnabled
+                              ? preset.pillColor
+                              : preset.color,
+                            borderColor: 'rgba(15, 23, 42, 0.2)',
+                          }}
+                        />
+                        <span className="backdrop-preset-label">
+                          {preset.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>所在圖層</span>
+                  <div className="chip-row">
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedAnnotation.layer === 'bg' ? 'is-active' : ''
+                      }`}
+                      onClick={() =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { layer: 'bg' },
+                          true
+                        )
+                      }
+                    >
+                      底層（水域上・路線下）
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedAnnotation.layer === 'fg' ? 'is-active' : ''
+                      }`}
+                      onClick={() =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { layer: 'fg' },
+                          true
+                        )
+                      }
+                    >
+                      頂層（路線與車站上）
+                    </button>
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>8 方位快捷角度</span>
+                  <div className="chip-row">
+                    {OCTILINEAR_ROTATIONS.map((rot) => (
+                      <button
+                        key={`ann-rot-sel-${rot.deg}`}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedAnnotation.rotation === rot.deg
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          updateTextAnnotation(
+                            selectedAnnotation.id,
+                            { rotation: rot.deg },
+                            true
+                          )
+                        }
+                      >
+                        {rot.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span className="field-label">旋轉角度（°）</span>
+                  <div className="range-group">
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={5}
+                      value={selectedAnnotation.rotation}
+                      onChange={(e) =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { rotation: parseInt(e.target.value, 10) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {selectedAnnotation.rotation}°
+                    </span>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span className="field-label">字級（px）</span>
+                  <div className="range-group">
+                    <input
+                      type="range"
+                      min={10}
+                      max={48}
+                      step={1}
+                      value={selectedAnnotation.fontSize}
+                      onChange={(e) =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { fontSize: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {selectedAnnotation.fontSize.toFixed(0)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span className="field-label">字距（px）</span>
+                  <div className="range-group">
+                    <input
+                      type="range"
+                      min={0}
+                      max={18}
+                      step={0.5}
+                      value={selectedAnnotation.letterSpacing}
+                      onChange={(e) =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { letterSpacing: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {selectedAnnotation.letterSpacing.toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <span className="field-label">不透明度</span>
+                  <div className="range-group">
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={selectedAnnotation.opacity}
+                      onChange={(e) =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { opacity: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {Math.round(selectedAnnotation.opacity * 100)}%
+                    </span>
+                  </div>
+                </div>
+
+                <label className="field-row">
+                  <span className="field-label">文字顏色</span>
+                  <span className="color-input-btn">
+                    <input
+                      type="color"
+                      value={selectedAnnotation.color}
+                      onChange={(e) =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { color: e.target.value },
+                          false
+                        )
+                      }
+                    />
+                    <span>{selectedAnnotation.color.toUpperCase()}</span>
+                  </span>
+                </label>
+
+                <div className="stacked-field">
+                  <span>文字對齊與字體樣式</span>
+                  <div className="chip-row">
+                    {(
+                      [
+                        { v: 'left' as TextAnnotationAlign, l: '靠左' },
+                        { v: 'center' as TextAnnotationAlign, l: '置中' },
+                        { v: 'right' as TextAnnotationAlign, l: '靠右' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={`ann-al-${opt.v}`}
+                        type="button"
+                        className={`mini-chip ${
+                          selectedAnnotation.align === opt.v ? 'is-active' : ''
+                        }`}
+                        onClick={() =>
+                          updateTextAnnotation(
+                            selectedAnnotation.id,
+                            { align: opt.v },
+                            true
+                          )
+                        }
+                      >
+                        {opt.l}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedAnnotation.bold ? 'is-active' : ''
+                      }`}
+                      onClick={() =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { bold: !selectedAnnotation.bold },
+                          true
+                        )
+                      }
+                    >
+                      粗體
+                    </button>
+                    <button
+                      type="button"
+                      className={`mini-chip ${
+                        selectedAnnotation.italic ? 'is-active' : ''
+                      }`}
+                      onClick={() =>
+                        updateTextAnnotation(
+                          selectedAnnotation.id,
+                          { italic: !selectedAnnotation.italic },
+                          true
+                        )
+                      }
+                    >
+                      斜體
+                    </button>
+                  </div>
+                </div>
+
+                <div className="compact-toggle-grid">
+                  <button
+                    type="button"
+                    className={`mini-chip ${
+                      selectedAnnotation.haloEnabled ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      updateTextAnnotation(
+                        selectedAnnotation.id,
+                        { haloEnabled: !selectedAnnotation.haloEnabled },
+                        true
+                      )
+                    }
+                  >
+                    外描邊 Halo：{selectedAnnotation.haloEnabled ? '開' : '關'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`mini-chip ${
+                      selectedAnnotation.pillEnabled ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      updateTextAnnotation(
+                        selectedAnnotation.id,
+                        { pillEnabled: !selectedAnnotation.pillEnabled },
+                        true
+                      )
+                    }
+                  >
+                    膠囊底框：{selectedAnnotation.pillEnabled ? '開' : '關'}
+                  </button>
+                </div>
+
+                {selectedAnnotation.pillEnabled && (
+                  <label className="field-row">
+                    <span className="field-label">膠囊底框顏色</span>
+                    <span className="color-input-btn">
+                      <input
+                        type="color"
+                        value={selectedAnnotation.pillColor}
+                        onChange={(e) =>
+                          updateTextAnnotation(
+                            selectedAnnotation.id,
+                            { pillColor: e.target.value },
+                            false
+                          )
+                        }
+                      />
+                      <span>{selectedAnnotation.pillColor.toUpperCase()}</span>
+                    </span>
+                  </label>
+                )}
               </section>
             )}
 
@@ -3851,23 +4376,108 @@ export const InspectorPanel: React.FC = () => {
               />
             </section>
 
-            {/* 後續階段預告（2E） */}
+            {/* 地理浮水印與自由文字標註圖層管理（Phase 2E） */}
             <section className="panel-section">
               <div className="panel-heading">
-                <span>後續版面與環境模組</span>
-                <span className="tab-count">V2</span>
+                <span>地理浮水印與自由文字（工具 A）</span>
+                <span className="tab-count">{displayAnnotations.length}</span>
               </div>
-              <div className="v2-roadmap-list">
-                <div className="v2-roadmap-item">
-                  <div className="v2-roadmap-head">
-                    <span>地理浮水印與自由文字標註（工具 A）</span>
-                    <span className="v2-roadmap-badge">2E</span>
-                  </div>
-                  <div className="v2-roadmap-desc">
-                    河川名與行政區底層浮水印（水域上・路線下）及頂層自由註解，支援 8 方位旋轉。
-                  </div>
+
+              <button
+                id="btn-open-annotation-tool"
+                type="button"
+                className="secondary-btn"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  setTool('annotation');
+                  setActiveTab('lines');
+                }}
+              >
+                <Type size={13} />
+                <span>放置地理浮水印／自由文字 (A)</span>
+              </button>
+
+              {displayAnnotations.length > 0 ? (
+                <div className="backdrop-layer-list">
+                  {displayAnnotations.map((ann) => {
+                    const isSelected = selectedAnnotation?.id === ann.id;
+                    const displayTitle =
+                      ann.text.split('\n')[0].trim() || '文字標註';
+                    return (
+                      <div
+                        key={ann.id}
+                        className={`backdrop-layer-row ${
+                          isSelected ? 'is-active' : ''
+                        } ${!ann.visible ? 'is-hidden' : ''}`}
+                        onClick={() => {
+                          setTool('select');
+                          setSelection({
+                            pathIds: [],
+                            selectedSegmentIndex: null,
+                            stationIds: [],
+                            groupIds: [],
+                            transferFrameIds: [],
+                            crossingKey: null,
+                            backdropIds: [],
+                            widgetKey: null,
+                            annotationIds: [ann.id],
+                          });
+                          setActiveTab('lines');
+                        }}
+                      >
+                        <div className="backdrop-layer-info">
+                          <span
+                            className="backdrop-swatch-chip"
+                            style={{
+                              backgroundColor: ann.pillEnabled
+                                ? ann.pillColor
+                                : ann.color,
+                              borderColor: 'rgba(15, 23, 42, 0.22)',
+                            }}
+                          />
+                          <span className="backdrop-layer-name">
+                            {displayTitle}
+                          </span>
+                          <span className="backdrop-layer-tag">
+                            {ann.layer === 'bg' ? '底層' : '頂層'}
+                          </span>
+                        </div>
+                        <div
+                          className="line-row-actions"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="row-icon-btn"
+                            title={ann.visible ? '隱藏此文字' : '顯示此文字'}
+                            onClick={() =>
+                              updateTextAnnotation(
+                                ann.id,
+                                { visible: !ann.visible },
+                                true
+                              )
+                            }
+                          >
+                            {ann.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="row-icon-btn is-danger"
+                            title="刪除此文字標註"
+                            onClick={() => deleteTextAnnotation(ann.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
+              ) : (
+                <div className="micro-tip">
+                  尚未放置任何地理浮水印或自由文字。按 A 可於畫布放置底層河川／行政區浮水印（水域上・路線下）或頂層自由註解，並支援 8 方位旋轉與寬字距調整。
+                </div>
+              )}
             </section>
           </>
         ) : (
@@ -4142,6 +4752,8 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">O</span>
                 <span>水域與地理底圖工具</span>
                 <span className="kbd">W</span>
+                <span>地理浮水印與自由文字工具</span>
+                <span className="kbd">A</span>
                 <span>兩站間線路刪除工具</span>
                 <span className="kbd">X</span>
                 <span>合併車站／轉乘框工具</span>
@@ -4164,7 +4776,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V2D 就緒：新增可開關世界座標自動圖例（雙語／等寬與真實線寬切換／多欄與符號說明）、線網標題框與指北針，皆支援畫布自由拖曳、四角一鍵貼齊與無損匯出。按 ? 可隨時查閱完整指南。
+              RailPainter V2 完整就緒：涵蓋 1.0/0.85/0.7/0.5 線寬、全域視覺開關、無站立體交叉（O）、8 方位水域地理底圖與防誤觸鎖定（W）、可拖曳四角貼齊圖例／標題框／指北針，以及雙層地理浮水印與自由文字標註（A）。按 ? 查閱完整指南。
             </div>
           </>
         )}

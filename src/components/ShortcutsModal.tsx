@@ -52,6 +52,11 @@ const TOOL_ROWS = [
     name: '8 方位水域、河流與地理區塊',
     desc: '以純 8 方位＋真實圓角繪製開放河流帶或閉合海域／綠地／島嶼挖空，支援頂點編輯、圖層排序與防誤觸鎖定。',
   },
+  {
+    key: 'A',
+    name: '地理浮水印與自由文字標註',
+    desc: '點擊畫布放置底層地理浮水印（水域上・路線下）或頂層註解（路線上），支援 Tab 切換 8 方位旋轉貼合河道、字距與膠囊底框。',
+  },
 ];
 
 const SHORTCUT_GROUPS: {
@@ -71,12 +76,12 @@ const SHORTCUT_GROUPS: {
   {
     title: '拉線與編輯微調',
     items: [
-      { keys: 'Tab / F', label: '拉線時翻轉 8 方位 45° 折彎方向' },
-      { keys: 'Enter / 雙擊', label: '完成目前折線路徑' },
-      { keys: 'Backspace', label: '拉線時撤銷上一個點' },
-      { keys: 'Esc', label: '取消拉線／清除選取／關閉彈窗' },
+      { keys: 'Tab / F', label: '拉線翻轉 8 方位折彎／文字工具循環旋轉角度' },
+      { keys: 'Enter / 雙擊', label: '完成目前折線或地理區塊路徑' },
+      { keys: 'Backspace', label: '拉線或繪製底圖時撤銷上一個點' },
+      { keys: 'Esc', label: '取消草稿／清除選取／關閉彈窗' },
       { keys: '按住 Shift', label: '拖曳車站脫離路線，或加選多個車站' },
-      { keys: '雙擊頂點', label: '選取模式下直接刪除該折線轉折點' },
+      { keys: '雙擊頂點', label: '選取模式下直接刪除該折線或底圖頂點' },
     ],
   },
   {
@@ -85,7 +90,7 @@ const SHORTCUT_GROUPS: {
       { keys: 'Ctrl + Z', label: '復原上一步（最高 80 步）' },
       { keys: 'Ctrl + Y / Shift+Z', label: '重做下一步' },
       { keys: 'Ctrl + S', label: '立即下載 .json 專案檔' },
-      { keys: 'Delete', label: '刪除目前選取之轉乘框／合併站／車站／路徑' },
+      { keys: 'Delete', label: '刪除選中之線路／車站／底圖／文字或隱藏版面元件' },
       { keys: '?', label: '開啟或關閉本工具與快捷鍵說明' },
     ],
   },
@@ -128,7 +133,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
                 RailPainter 工具與快捷鍵一覽
               </h2>
               <p className="modal-subtitle">
-                公共軌道交通線網圖網格向量繪製工具 · V1 完整指南
+                公共軌道交通線網圖網格向量繪製工具 · V2 完整指南
               </p>
             </div>
           </div>
@@ -144,11 +149,11 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({
         </div>
 
         <div className="modal-body shortcuts-modal-body">
-          {/* 7 大核心製圖工具 */}
+          {/* 10 大核心製圖工具 */}
           <section className="help-section">
             <h3 className="help-section-title">
               <Layers size={14} />
-              <span>7 大核心製圖工具</span>
+              <span>10 大核心製圖工具</span>
             </h3>
             <div className="help-tools-grid">
               {TOOL_ROWS.map((tool) => (

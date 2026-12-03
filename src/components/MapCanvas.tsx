@@ -2,7 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, EyeOff, LocateFixed } from 'lucide-react';
 import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
-import type { GridPoint, MapWidgetKey, ProjectData, Station } from '../types/map';
+import type {
+  GridPoint,
+  MapWidgetKey,
+  ProjectData,
+  Station,
+  TextAnnotation,
+} from '../types/map';
+import {
+  applyTranslateAnnotation,
+  cycleOctilinearRotation,
+  getTextAnnotationPreset,
+} from '../utils/annotationGeometry';
 import {
   applyInsertBackdropVertex,
   applyMoveBackdropVertex,
@@ -44,6 +55,10 @@ import {
   type LineSnapResult,
   type StationSpanHit,
 } from '../utils/stationGeometry';
+import {
+  AnnotationsLayer,
+  AnnotationVectorGraphic,
+} from './AnnotationsLayer';
 import { BackdropLayer } from './BackdropLayer';
 import { LabelsLayer, type LabelEntityKind } from './LabelsLayer';
 import { LinesLayer } from './LinesLayer';
@@ -62,6 +77,7 @@ const TOOL_LABELS: Record<string, string> = {
   station: '放置車站',
   crossing: '立體交叉高低',
   backdrop: '水域與地理底圖',
+  annotation: '地理浮水印與文字標註',
   'delete-span': '站間線路刪除',
   eraser: '局部橡皮擦',
   merge: '合併車站',
@@ -133,6 +149,13 @@ type DragSession =
       origY: number;
       baseProject: ProjectData;
       moved: boolean;
+    }
+  | {
+      kind: 'annotation';
+      annotationId: string;
+      startGrid: GridPoint;
+      baseProject: ProjectData;
+      moved: boolean;
     };
 
 export const MapCanvas: React.FC<MapCanvasProps> = ({
@@ -168,6 +191,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     deleteBackdropShape,
     deleteBackdropVertex,
     hideWidget,
+    setDefaultAnnotationLayer,
+    setDefaultAnnotationRotation,
+    placeTextAnnotation,
+    deleteTextAnnotation,
   } = useEditorStore();
 
   const {
@@ -177,6 +204,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     defaultStationStyle,
     defaultBackdropKind,
     defaultBackdropPreset,
+    defaultAnnotationPreset,
+    defaultAnnotationLayer,
+    defaultAnnotationRotation,
     spacePressed,
     cursorGrid,
     selection,
@@ -190,6 +220,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     transferFrames,
     crossingOverrides,
     backdropShapes,
+    textAnnotations,
   } = state.project;
   const activeLine = lines[activeLineId];
 
@@ -229,10 +260,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     startPoint: GridPoint;
   } | null>(null);
 
-  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖與版面元件拖曳）
+  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖、文字與版面元件拖曳）
   const dragSessionRef = useRef<DragSession | null>(null);
 
-  // 橡皮擦懸停預覽（線段、車站、轉乘框、水域底圖或版面元件）
+  // 橡皮擦懸停預覽（線段、車站、轉乘框、水域底圖、版面元件或自由文字標註）
   const [eraserHover, setEraserHover] = useState<{
     pathId: string;
     segIndex: number;
@@ -248,6 +279,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   );
   const [hoveredEraseWidgetKey, setHoveredEraseWidgetKey] =
     useState<MapWidgetKey | null>(null);
+  const [hoveredEraseAnnotationId, setHoveredEraseAnnotationId] = useState<
+    string | null
+  >(null);
 
   // 放站磁吸預覽
   const [stationSnapPreview, setStationSnapPreview] =
@@ -278,11 +312,33 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setHoveredEraseFrameId(null);
     setHoveredEraseBackdropId(null);
     setHoveredEraseWidgetKey(null);
+    setHoveredEraseAnnotationId(null);
     setStationSnapPreview(null);
     setSpanHover(null);
     setMarqueeBox(null);
     marqueeRef.current = null;
   }, [activeTool, activeLineId, defaultBackdropKind]);
+
+  // 地理浮水印與文字標註工具 (A) 快捷鍵：Tab / F 快速循環切換 8 方位旋轉角度貼合河道
+  useEffect(() => {
+    if (activeTool !== 'annotation') return;
+    const handleAnnotationKey = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      if (e.key === 'Tab' || e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setDefaultAnnotationRotation(
+          cycleOctilinearRotation(defaultAnnotationRotation)
+        );
+      }
+    };
+    window.addEventListener('keydown', handleAnnotationKey);
+    return () => window.removeEventListener('keydown', handleAnnotationKey);
+  }, [activeTool, defaultAnnotationRotation, setDefaultAnnotationRotation]);
 
   // 首次掛載時自動將邏輯原點 (0, 0) 置中於畫布視口
   useEffect(() => {
@@ -931,6 +987,53 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ]
   );
 
+  // 地理浮水印與自由文字標註點選、網格吸附拖曳與橡皮擦刪除處理
+  const handleAnnotationPointerDown = useCallback(
+    (annotationId: string, e: React.PointerEvent<SVGGElement>) => {
+      if (spacePressed || e.button !== 0) return;
+
+      if (activeTool === 'eraser') {
+        e.stopPropagation();
+        deleteTextAnnotation(annotationId);
+        setHoveredEraseAnnotationId(null);
+        return;
+      }
+
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        const coords = getGridCoordsFromClient(e.clientX, e.clientY);
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [],
+          transferFrameIds: [],
+          crossingKey: null,
+          backdropIds: [],
+          widgetKey: null,
+          annotationIds: [annotationId],
+        });
+        if (coords) {
+          dragSessionRef.current = {
+            kind: 'annotation',
+            annotationId,
+            startGrid: coords.snapped,
+            baseProject: state.project,
+            moved: false,
+          };
+        }
+      }
+    },
+    [
+      spacePressed,
+      activeTool,
+      deleteTextAnnotation,
+      getGridCoordsFromClient,
+      setSelection,
+      state.project,
+    ]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     // 若正在點擊拉線或繪製底圖中，右鍵直接提交並結束目前草稿（不足最少點數則取消）
     if (
@@ -969,6 +1072,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     // 0) 立體交叉工具 (O)：點擊空白處清除已選取之交會點
     if (activeTool === 'crossing') {
       clearSelection();
+      return;
+    }
+
+    // 0A) 地理浮水印與自由文字標註工具 (A)：點一下即於吸附格點放置並自動選取編輯
+    if (activeTool === 'annotation') {
+      e.preventDefault();
+      placeTextAnnotation(coords.snapped);
       return;
     }
 
@@ -1331,6 +1441,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             },
           }));
         }
+      } else if (session.kind === 'annotation') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyTranslateAnnotation(
+            session.baseProject,
+            session.annotationId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
       }
       return;
     }
@@ -1389,7 +1513,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         hoveredEraseStationId ||
         hoveredEraseFrameId ||
         hoveredEraseBackdropId ||
-        hoveredEraseWidgetKey
+        hoveredEraseWidgetKey ||
+        hoveredEraseAnnotationId
       ) {
         setEraserHover(null);
       } else {
@@ -1525,6 +1650,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setHoveredEraseFrameId(null);
       setHoveredEraseBackdropId(null);
       setHoveredEraseWidgetKey(null);
+      setHoveredEraseAnnotationId(null);
       setStationSnapPreview(null);
       setSpanHover(null);
     }
@@ -1793,6 +1919,38 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   }, [activeTool, stationSnapPreview, defaultStationStyle]);
 
+  // 地理浮水印與自由文字標註工具 (A) 即時幽靈預覽物件
+  const previewAnnotation: TextAnnotation | null = useMemo(() => {
+    if (activeTool !== 'annotation' || !cursorGrid) return null;
+    const spec = getTextAnnotationPreset(defaultAnnotationPreset);
+    return {
+      id: '__preview_ann__',
+      text: spec.defaultText,
+      subText: spec.defaultSubText,
+      x: cursorGrid.x,
+      y: cursorGrid.y,
+      layer: defaultAnnotationLayer,
+      rotation: defaultAnnotationRotation,
+      fontSize: spec.fontSize,
+      letterSpacing: spec.letterSpacing,
+      color: spec.color,
+      opacity: spec.opacity,
+      bold: spec.bold,
+      italic: spec.italic,
+      align: spec.align,
+      haloEnabled: spec.haloEnabled,
+      pillEnabled: spec.pillEnabled,
+      pillColor: spec.pillColor,
+      visible: true,
+    };
+  }, [
+    activeTool,
+    cursorGrid,
+    defaultAnnotationPreset,
+    defaultAnnotationLayer,
+    defaultAnnotationRotation,
+  ]);
+
   const cursorClass = isPanning
     ? 'cursor-panning'
     : spacePressed
@@ -1971,6 +2129,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             }
           />
 
+          {/* 第 1.8 層：底層地理浮水印層（位於水域之上、所有路線與車站之下） */}
+          <AnnotationsLayer
+            layer="bg"
+            annotations={textAnnotations}
+            settings={settings}
+            selectedAnnotationIds={selection.annotationIds ?? []}
+            interactive={activeTool === 'select' || activeTool === 'eraser'}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseAnnotationId={
+              activeTool === 'eraser' ? hoveredEraseAnnotationId : null
+            }
+            onAnnotationPointerDown={handleAnnotationPointerDown}
+            onAnnotationHover={
+              activeTool === 'eraser' ? setHoveredEraseAnnotationId : undefined
+            }
+          />
+
           {/* 第 2 層：轉乘框底色層（tinted-zone 底色區，於路線之下） */}
           <TransferFramesLayer
             layer="bg"
@@ -2074,6 +2249,23 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             selectedGroupIds={selection.groupIds}
             selectedFrameIds={selection.transferFrameIds}
             onLabelPointerDown={handleLabelPointerDown}
+          />
+
+          {/* 第 6.5 層：頂層自由文字標註層（位於路線、車站與站名之上） */}
+          <AnnotationsLayer
+            layer="fg"
+            annotations={textAnnotations}
+            settings={settings}
+            selectedAnnotationIds={selection.annotationIds ?? []}
+            interactive={activeTool === 'select' || activeTool === 'eraser'}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseAnnotationId={
+              activeTool === 'eraser' ? hoveredEraseAnnotationId : null
+            }
+            onAnnotationPointerDown={handleAnnotationPointerDown}
+            onAnnotationHover={
+              activeTool === 'eraser' ? setHoveredEraseAnnotationId : undefined
+            }
           />
 
           {/* 第 7 層：世界座標版面元件層（自動圖例、線網標題框、指北針） */}
@@ -2467,6 +2659,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </g>
             )}
 
+            {/* 地理浮水印與自由文字工具 (A) 即時旋轉幽靈預覽 */}
+            {previewAnnotation && !isPanning && !spacePressed && (
+              <g
+                transform={`translate(${previewAnnotation.x * GRID_UNIT}, ${
+                  previewAnnotation.y * GRID_UNIT
+                }) rotate(${previewAnnotation.rotation})`}
+                opacity={0.78}
+                pointerEvents="none"
+              >
+                <AnnotationVectorGraphic
+                  annotation={previewAnnotation}
+                  backgroundColor={settings.backgroundColor}
+                />
+              </g>
+            )}
+
             {/* 立體交叉工具 (O)：標示所有無車站路線交會點，左鍵點擊即上下反轉、右鍵僅選取 */}
             {activeTool === 'crossing' &&
               detectedCrossings.map((c) => {
@@ -2614,7 +2822,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                         ? '#D97706'
                         : activeTool === 'backdrop'
                           ? '#0284C7'
-                          : '#0E62C6'
+                          : activeTool === 'annotation'
+                            ? '#059669'
+                            : '#0E62C6'
                     }
                     stroke="#FFFFFF"
                     strokeWidth={1.4 / viewport.zoom}
@@ -2625,13 +2835,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、合併候選操作、立體交叉或站間刪除區間 */}
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、文字浮水印、合併候選、立體交叉或站間刪除區間 */}
       <div
         className={`canvas-floating-pill ${
           activeTool === 'merge' ||
           activeTool === 'transfer-frame' ||
           activeTool === 'crossing' ||
-          activeTool === 'backdrop'
+          activeTool === 'backdrop' ||
+          activeTool === 'annotation'
             ? 'is-interactive'
             : ''
         }`}
@@ -2651,15 +2862,55 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                       ? '#D97706'
                       : activeTool === 'backdrop'
                         ? '#0284C7'
-                        : activeTool === 'station' &&
-                            stationSnapPreview?.passingLines[0]
-                          ? stationSnapPreview.passingLines[0].color
-                          : activeLine?.color ?? '#0070BD',
+                        : activeTool === 'annotation'
+                          ? '#059669'
+                          : activeTool === 'station' &&
+                              stationSnapPreview?.passingLines[0]
+                            ? stationSnapPreview.passingLines[0].color
+                            : activeLine?.color ?? '#0070BD',
           }}
         />
         <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
 
-        {activeTool === 'backdrop' ? (
+        {activeTool === 'annotation' ? (
+          <>
+            <span>·</span>
+            <button
+              id="btn-hud-ann-layer-bg"
+              type="button"
+              className={`pill-action-btn ${
+                defaultAnnotationLayer === 'bg' ? 'is-emerald' : ''
+              }`}
+              onClick={() => setDefaultAnnotationLayer('bg')}
+            >
+              底層浮水印
+            </button>
+            <button
+              id="btn-hud-ann-layer-fg"
+              type="button"
+              className={`pill-action-btn ${
+                defaultAnnotationLayer === 'fg' ? 'is-emerald' : ''
+              }`}
+              onClick={() => setDefaultAnnotationLayer('fg')}
+            >
+              頂層註解
+            </button>
+            <button
+              id="btn-hud-ann-rotate"
+              type="button"
+              className="pill-action-btn"
+              title="按 Tab 或 F 快速循環切換 8 方位角度貼合河道"
+              onClick={() =>
+                setDefaultAnnotationRotation(
+                  cycleOctilinearRotation(defaultAnnotationRotation)
+                )
+              }
+            >
+              角度 {defaultAnnotationRotation}° (Tab)
+            </button>
+            <span>點擊畫布即可放置並於右側輸入文字</span>
+          </>
+        ) : activeTool === 'backdrop' ? (
           <>
             <span>·</span>
             <button

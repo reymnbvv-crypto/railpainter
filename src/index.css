@@ -2585,6 +2585,40 @@ select {
   text-overflow: ellipsis;
 }
 
+/* ============================================================================
+   V2E：地理浮水印與自由文字標註工具（A）樣式
+   ============================================================================ */
+
+.pill-action-btn.is-emerald {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.pill-action-btn.is-emerald:hover {
+  background: #047857;
+  border-color: #047857;
+}
+
+.context-card.is-emerald-card {
+  background: linear-gradient(
+    180deg,
+    rgba(5, 150, 105, 0.08) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(5, 150, 105, 0.34);
+}
+
+.annotation-textarea {
+  height: auto !important;
+  min-height: 48px;
+  padding: 6px 8px !important;
+  resize: vertical;
+  line-height: 1.45;
+  font-family: inherit;
+}
+
+
 
 
 
