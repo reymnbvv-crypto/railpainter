@@ -9,11 +9,13 @@ import {
   Eye,
   EyeOff,
   Frame,
+  List,
   Lock,
   Plus,
   RotateCcw,
   Sparkles,
   Trash2,
+  Type,
   Ungroup,
   Unlock,
   Waves,
@@ -33,14 +35,24 @@ import type {
   LabelAnchor,
   LabelAuxIcon,
   LabelOrientation,
+  LegendLayoutMode,
+  LegendLineWidthMode,
+  LegendWidgetConfig,
   LineVisualStyle,
   LineWidthScale,
+  MapCornerSlot,
   MapSettings,
+  MapWidgetCardStyle,
+  MapWidgetKey,
+  MapWidgetsConfig,
+  NorthArrowConfig,
+  NorthArrowStyle,
   RailLine,
   StationGroupInnerStyle,
   StationLabel,
   StationRole,
   StationVisualStyle,
+  TitleBlockConfig,
   TransferFrameType,
 } from '../types/map';
 import { BACKDROP_STYLE_PRESETS } from '../utils/backdropGeometry';
@@ -482,6 +494,457 @@ const CROSSING_STYLE_OPTIONS: {
   { value: 'flat', label: '平交融合' },
 ];
 
+const CORNER_SNAP_OPTIONS: { value: MapCornerSlot; label: string }[] = [
+  { value: 'TL', label: '↖ 左上' },
+  { value: 'TR', label: '↗ 右上' },
+  { value: 'BL', label: '↙ 左下' },
+  { value: 'BR', label: '↘ 右下' },
+];
+
+const LEGEND_LAYOUT_OPTIONS: { value: LegendLayoutMode; label: string }[] = [
+  { value: '1-col', label: '單欄' },
+  { value: '2-col', label: '雙欄' },
+  { value: '3-col', label: '三欄' },
+  { value: 'horizontal', label: '橫排' },
+];
+
+const LEGEND_LINE_WIDTH_OPTIONS: {
+  value: LegendLineWidthMode;
+  label: string;
+}[] = [
+  { value: 'uniform', label: '等寬線條' },
+  { value: 'proportional', label: '真實線寬比例' },
+];
+
+const WIDGET_CARD_STYLE_OPTIONS: {
+  value: MapWidgetCardStyle;
+  label: string;
+}[] = [
+  { value: 'card', label: '白底卡片' },
+  { value: 'minimal', label: '極簡無框' },
+  { value: 'accent', label: '強調色標' },
+];
+
+const NORTH_ARROW_STYLE_OPTIONS: {
+  value: NorthArrowStyle;
+  label: string;
+}[] = [
+  { value: 'classic', label: '經典雙色' },
+  { value: 'minimal', label: '現代極簡' },
+  { value: 'compass', label: '羅盤玫瑰' },
+];
+
+const WIDGET_DISPLAY_NAMES: Record<MapWidgetKey, string> = {
+  legend: '自動圖例',
+  titleBlock: '線網標題框',
+  northArrow: '指北針',
+};
+
+/** 共用世界座標版面元件編輯面板（於「底圖與圖例」分頁及畫布選取卡片共用） */
+const WidgetPropertyControls: React.FC<{
+  widgetKey: MapWidgetKey;
+  mapWidgets: MapWidgetsConfig;
+  projectName: string;
+  onSnapCorner: (corner: MapCornerSlot) => void;
+  onUpdateLegend: (
+    patch: Partial<LegendWidgetConfig>,
+    recordHistory?: boolean
+  ) => void;
+  onUpdateTitle: (
+    patch: Partial<TitleBlockConfig>,
+    recordHistory?: boolean
+  ) => void;
+  onUpdateNorth: (
+    patch: Partial<NorthArrowConfig>,
+    recordHistory?: boolean
+  ) => void;
+}> = ({
+  widgetKey,
+  mapWidgets,
+  projectName,
+  onSnapCorner,
+  onUpdateLegend,
+  onUpdateTitle,
+  onUpdateNorth,
+}) => {
+  const pos = mapWidgets[widgetKey];
+
+  return (
+    <div className="label-subpanel">
+      {/* 四角一鍵貼齊列 */}
+      <div className="stacked-field">
+        <div className="field-row">
+          <span className="field-label">一鍵貼齊目前線網四角</span>
+          <span className="mono-val">
+            ({pos.x.toFixed(1)}, {pos.y.toFixed(1)})
+          </span>
+        </div>
+        <div className="corner-snap-bar">
+          {CORNER_SNAP_OPTIONS.map((opt) => (
+            <button
+              key={`snap-${widgetKey}-${opt.value}`}
+              id={`btn-snap-${widgetKey}-${opt.value}`}
+              type="button"
+              className="corner-snap-btn"
+              title={`將「${WIDGET_DISPLAY_NAMES[widgetKey]}」自動對齊線網${opt.label.slice(2)}角並開啟顯示`}
+              onClick={() => onSnapCorner(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {widgetKey === 'legend' && (() => {
+        const lg = mapWidgets.legend;
+        return (
+          <>
+            <label className="stacked-field">
+              <span>圖例主標題</span>
+              <input
+                id="input-legend-title"
+                type="text"
+                className="text-input"
+                value={lg.title}
+                onChange={(e) => onUpdateLegend({ title: e.target.value }, false)}
+              />
+            </label>
+
+            <label className="stacked-field">
+              <span>圖例副標題（英文／外語）</span>
+              <input
+                id="input-legend-subtitle"
+                type="text"
+                className="text-input"
+                placeholder="LINE LEGEND"
+                value={lg.subTitle}
+                onChange={(e) =>
+                  onUpdateLegend({ subTitle: e.target.value }, false)
+                }
+              />
+            </label>
+
+            <div className="stacked-field">
+              <span>欄數與排版模式</span>
+              <div className="chip-row">
+                {LEGEND_LAYOUT_OPTIONS.map((opt) => (
+                  <button
+                    key={`lg-lay-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      lg.layout === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() => onUpdateLegend({ layout: opt.value }, true)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="stacked-field">
+              <span>路線線條寬度呈現</span>
+              <div className="chip-row">
+                {LEGEND_LINE_WIDTH_OPTIONS.map((opt) => (
+                  <button
+                    key={`lg-lw-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      lg.lineWidthMode === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      onUpdateLegend({ lineWidthMode: opt.value }, true)
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="stacked-field">
+              <span>卡片外觀風格</span>
+              <div className="chip-row">
+                {WIDGET_CARD_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={`lg-cs-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      lg.cardStyle === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      onUpdateLegend({ cardStyle: opt.value }, true)
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="compact-toggle-grid">
+              <button
+                type="button"
+                className={`mini-chip ${lg.onlyUsedLines ? 'is-active' : ''}`}
+                title="只顯示畫布上已有繪製線段的可見路線"
+                onClick={() =>
+                  onUpdateLegend({ onlyUsedLines: !lg.onlyUsedLines }, true)
+                }
+              >
+                僅已繪製線：{lg.onlyUsedLines ? '開' : '關'}
+              </button>
+              <button
+                type="button"
+                className={`mini-chip ${lg.showSubNames ? 'is-active' : ''}`}
+                onClick={() =>
+                  onUpdateLegend({ showSubNames: !lg.showSubNames }, true)
+                }
+              >
+                雙語副名：{lg.showSubNames ? '開' : '關'}
+              </button>
+              <button
+                type="button"
+                className={`mini-chip ${lg.showLineCodes ? 'is-active' : ''}`}
+                onClick={() =>
+                  onUpdateLegend({ showLineCodes: !lg.showLineCodes }, true)
+                }
+              >
+                路線徽章：{lg.showLineCodes ? '開' : '關'}
+              </button>
+              <button
+                type="button"
+                className={`mini-chip ${lg.showSymbolKey ? 'is-active' : ''}`}
+                onClick={() =>
+                  onUpdateLegend({ showSymbolKey: !lg.showSymbolKey }, true)
+                }
+              >
+                符號說明：{lg.showSymbolKey ? '開' : '關'}
+              </button>
+            </div>
+
+            <div className="field-row">
+              <span className="field-label">整體縮放</span>
+              <div className="range-group">
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.5}
+                  step={0.05}
+                  value={lg.scale}
+                  onChange={(e) =>
+                    onUpdateLegend({ scale: parseFloat(e.target.value) }, false)
+                  }
+                />
+                <span className="mono-val">{Math.round(lg.scale * 100)}%</span>
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
+      {widgetKey === 'titleBlock' && (() => {
+        const tb = mapWidgets.titleBlock;
+        return (
+          <>
+            <label className="stacked-field">
+              <div className="field-row">
+                <span>主標題</span>
+                <button
+                  type="button"
+                  className="link-reset-btn"
+                  onClick={() =>
+                    onUpdateTitle({ title: projectName || '軌道交通路網圖' }, true)
+                  }
+                >
+                  同步專案名稱
+                </button>
+              </div>
+              <input
+                id="input-titleblock-title"
+                type="text"
+                className="text-input"
+                value={tb.title}
+                onChange={(e) => onUpdateTitle({ title: e.target.value }, false)}
+              />
+            </label>
+
+            <label className="stacked-field">
+              <span>副標題（英文／外語）</span>
+              <input
+                id="input-titleblock-subtitle"
+                type="text"
+                className="text-input"
+                placeholder="Transit Network Map"
+                value={tb.subtitle}
+                onChange={(e) =>
+                  onUpdateTitle({ subtitle: e.target.value }, false)
+                }
+              />
+            </label>
+
+            <label className="stacked-field">
+              <span>版本／日期說明（選填）</span>
+              <input
+                id="input-titleblock-meta"
+                type="text"
+                className="text-input"
+                placeholder="例如 2026 Edition · RailPainter"
+                value={tb.metaNote}
+                onChange={(e) =>
+                  onUpdateTitle({ metaNote: e.target.value }, false)
+                }
+              />
+            </label>
+
+            <div className="stacked-field">
+              <span>卡片外觀風格</span>
+              <div className="chip-row">
+                {WIDGET_CARD_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={`tb-cs-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      tb.cardStyle === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      onUpdateTitle({ cardStyle: opt.value }, true)
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="field-row">
+              <span className="field-label">強調色條／底色</span>
+              <span className="color-input-btn">
+                <input
+                  type="color"
+                  value={tb.accentColor}
+                  onChange={(e) =>
+                    onUpdateTitle({ accentColor: e.target.value }, false)
+                  }
+                />
+                <span>{tb.accentColor.toUpperCase()}</span>
+              </span>
+            </label>
+
+            <div className="field-row">
+              <span className="field-label">整體縮放</span>
+              <div className="range-group">
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.6}
+                  step={0.05}
+                  value={tb.scale}
+                  onChange={(e) =>
+                    onUpdateTitle({ scale: parseFloat(e.target.value) }, false)
+                  }
+                />
+                <span className="mono-val">{Math.round(tb.scale * 100)}%</span>
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
+      {widgetKey === 'northArrow' && (() => {
+        const na = mapWidgets.northArrow;
+        return (
+          <>
+            <div className="stacked-field">
+              <span>指北針樣式</span>
+              <div className="chip-row">
+                {NORTH_ARROW_STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={`na-st-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      na.style === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() => onUpdateNorth({ style: opt.value }, true)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="field-row">
+              <span className="field-label">指北角度（°）</span>
+              <div className="range-group">
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={5}
+                  value={na.rotation}
+                  onChange={(e) =>
+                    onUpdateNorth(
+                      { rotation: parseInt(e.target.value, 10) },
+                      false
+                    )
+                  }
+                />
+                <span className="mono-val">{na.rotation}°</span>
+              </div>
+            </div>
+
+            <div className="chip-row">
+              {[0, -45, 45, 90].map((deg) => (
+                <button
+                  key={`na-deg-${deg}`}
+                  type="button"
+                  className={`mini-chip ${na.rotation === deg ? 'is-active' : ''}`}
+                  onClick={() => onUpdateNorth({ rotation: deg }, true)}
+                >
+                  {deg === 0 ? '0° 正北' : `${deg > 0 ? '+' : ''}${deg}°`}
+                </button>
+              ))}
+            </div>
+
+            <div className="field-row">
+              <span className="field-label">顯示底盤卡片</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={na.showCard}
+                className={`toggle-switch ${na.showCard ? 'is-on' : ''}`}
+                onClick={() =>
+                  onUpdateNorth({ showCard: !na.showCard }, true)
+                }
+              />
+            </div>
+
+            <div className="field-row">
+              <span className="field-label">整體縮放</span>
+              <div className="range-group">
+                <input
+                  type="range"
+                  min={0.7}
+                  max={1.6}
+                  step={0.05}
+                  value={na.scale}
+                  onChange={(e) =>
+                    onUpdateNorth({ scale: parseFloat(e.target.value) }, false)
+                  }
+                />
+                <span className="mono-val">{Math.round(na.scale * 100)}%</span>
+              </div>
+            </div>
+          </>
+        );
+      })()}
+
+      <div className="micro-tip">
+        選取模式 (V) 下可直接於畫布自由拖曳此元件並自動吸附網格，或按 Delete 隱藏（支援 Ctrl+Z 復原）。
+      </div>
+    </div>
+  );
+};
+
 export const InspectorPanel: React.FC = () => {
   const {
     state,
@@ -525,6 +988,12 @@ export const InspectorPanel: React.FC = () => {
     duplicateBackdropShape,
     deleteBackdropShape,
     moveBackdropOrder,
+    updateLegendWidget,
+    updateTitleBlock,
+    updateNorthArrow,
+    toggleWidgetVisible,
+    snapWidgetToCorner,
+    hideWidget,
     applyThemePreset,
     clearSelection,
     loadShowcase,
@@ -533,6 +1002,7 @@ export const InspectorPanel: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'lines' | 'layout' | 'canvas'>('lines');
   const [swatchGroup, setSwatchGroup] = useState<'taipei' | 'tokyo' | 'rail'>('taipei');
+  const [focusedWidgetKey, setFocusedWidgetKey] = useState<MapWidgetKey>('legend');
 
   const {
     settings,
@@ -543,6 +1013,7 @@ export const InspectorPanel: React.FC = () => {
     transferFrames,
     crossingOverrides,
     backdropShapes,
+    mapWidgets,
   } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
@@ -555,6 +1026,16 @@ export const InspectorPanel: React.FC = () => {
     (state.selection.backdropIds?.length ?? 0) === 1
       ? backdropShapes[state.selection.backdropIds![0]] ?? null
       : null;
+
+  const selectedWidgetKey: MapWidgetKey | null =
+    state.selection.widgetKey && mapWidgets[state.selection.widgetKey]?.visible
+      ? state.selection.widgetKey
+      : null;
+
+  const enabledWidgetCount =
+    (mapWidgets.legend.visible ? 1 : 0) +
+    (mapWidgets.titleBlock.visible ? 1 : 0) +
+    (mapWidgets.northArrow.visible ? 1 : 0);
 
   const detectedCrossings = useMemo(
     () =>
@@ -726,8 +1207,10 @@ export const InspectorPanel: React.FC = () => {
           onClick={() => setActiveTab('layout')}
         >
           底圖與圖例
-          {displayBackdrops.length > 0 && (
-            <span className="tab-count">{displayBackdrops.length}</span>
+          {displayBackdrops.length + enabledWidgetCount > 0 && (
+            <span className="tab-count">
+              {displayBackdrops.length + enabledWidgetCount}
+            </span>
           )}
         </button>
         <button
@@ -745,6 +1228,34 @@ export const InspectorPanel: React.FC = () => {
       <div className="inspector-scroll">
         {activeTab === 'lines' ? (
           <>
+            {/* 0WG. 畫布選取之世界座標版面元件（自動圖例／線網標題框／指北針）編輯卡片 */}
+            {selectedWidgetKey && (
+              <section className="panel-section context-card is-indigo-card">
+                <div className="panel-heading">
+                  <span>編輯{WIDGET_DISPLAY_NAMES[selectedWidgetKey]}</span>
+                  <button
+                    type="button"
+                    className="row-icon-btn"
+                    title="隱藏此版面元件（保留設定，可按 Ctrl+Z 復原）"
+                    onClick={() => hideWidget(selectedWidgetKey)}
+                  >
+                    <EyeOff size={13} />
+                  </button>
+                </div>
+                <WidgetPropertyControls
+                  widgetKey={selectedWidgetKey}
+                  mapWidgets={mapWidgets}
+                  projectName={settings.projectName}
+                  onSnapCorner={(corner) =>
+                    snapWidgetToCorner(selectedWidgetKey, corner)
+                  }
+                  onUpdateLegend={updateLegendWidget}
+                  onUpdateTitle={updateTitleBlock}
+                  onUpdateNorth={updateNorthArrow}
+                />
+              </section>
+            )}
+
             {/* 0W. 水域與地理底圖繪製工具 (W) 筆刷設定卡片 */}
             {state.activeTool === 'backdrop' && (
               <section className="panel-section context-card is-sky-card">
@@ -3243,22 +3754,110 @@ export const InspectorPanel: React.FC = () => {
               )}
             </section>
 
-            {/* 後續階段預告（2D～2E） */}
+            {/* 自動圖例、線網標題框與指北針（Phase 2D） */}
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>自動圖例、標題框與指北針</span>
+                <span className="tab-count">{enabledWidgetCount}/3</span>
+              </div>
+
+              <div className="widget-toggle-list">
+                {(
+                  [
+                    {
+                      key: 'legend' as MapWidgetKey,
+                      label: '自動圖例',
+                      sub: '自動同步可見路線 · 雙語／線寬切換',
+                      icon: <List size={13} />,
+                    },
+                    {
+                      key: 'titleBlock' as MapWidgetKey,
+                      label: '線網標題框',
+                      sub: '主副標題與版本說明卡',
+                      icon: <Type size={13} />,
+                    },
+                    {
+                      key: 'northArrow' as MapWidgetKey,
+                      label: '指北針',
+                      sub: '經典／極簡／羅盤 · 可旋轉角度',
+                      icon: <Compass size={13} />,
+                    },
+                  ] as const
+                ).map((item) => {
+                  const isVisible = mapWidgets[item.key].visible;
+                  const isFocused = focusedWidgetKey === item.key;
+                  return (
+                    <div
+                      key={`w-row-${item.key}`}
+                      className={`widget-toggle-row ${
+                        isFocused ? 'is-active' : ''
+                      }`}
+                      onClick={() => {
+                        setFocusedWidgetKey(item.key);
+                        if (isVisible) {
+                          setSelection({
+                            pathIds: [],
+                            selectedSegmentIndex: null,
+                            stationIds: [],
+                            groupIds: [],
+                            transferFrameIds: [],
+                            crossingKey: null,
+                            backdropIds: [],
+                            widgetKey: item.key,
+                          });
+                        }
+                      }}
+                    >
+                      <div className="widget-toggle-main">
+                        <span
+                          className={`widget-toggle-icon ${
+                            isVisible ? 'is-on' : ''
+                          }`}
+                        >
+                          {item.icon}
+                        </span>
+                        <div className="widget-toggle-text">
+                          <span className="widget-toggle-title">{item.label}</span>
+                          <span className="widget-toggle-sub">{item.sub}</span>
+                        </div>
+                      </div>
+                      <button
+                        id={`toggle-widget-${item.key}`}
+                        type="button"
+                        role="switch"
+                        aria-checked={isVisible}
+                        className={`toggle-switch ${isVisible ? 'is-on' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFocusedWidgetKey(item.key);
+                          toggleWidgetVisible(item.key);
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <WidgetPropertyControls
+                widgetKey={focusedWidgetKey}
+                mapWidgets={mapWidgets}
+                projectName={settings.projectName}
+                onSnapCorner={(corner) =>
+                  snapWidgetToCorner(focusedWidgetKey, corner)
+                }
+                onUpdateLegend={updateLegendWidget}
+                onUpdateTitle={updateTitleBlock}
+                onUpdateNorth={updateNorthArrow}
+              />
+            </section>
+
+            {/* 後續階段預告（2E） */}
             <section className="panel-section">
               <div className="panel-heading">
                 <span>後續版面與環境模組</span>
                 <span className="tab-count">V2</span>
               </div>
               <div className="v2-roadmap-list">
-                <div className="v2-roadmap-item">
-                  <div className="v2-roadmap-head">
-                    <span>自動圖例、線網標題框與指北針</span>
-                    <span className="v2-roadmap-badge">2D</span>
-                  </div>
-                  <div className="v2-roadmap-desc">
-                    世界座標自由拖曳、四角一鍵貼齊、雙語路線副名與等寬／真實線寬切換。
-                  </div>
-                </div>
                 <div className="v2-roadmap-item">
                   <div className="v2-roadmap-head">
                     <span>地理浮水印與自由文字標註（工具 A）</span>
@@ -3565,7 +4164,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V2C 就緒：新增 8 方位水域、河流與地理區塊底圖工具（W），支援圓角河流帶、海域／公園／島嶼挖空預設與底圖防誤觸鎖定。按 ? 可隨時查閱完整指南。
+              RailPainter V2D 就緒：新增可開關世界座標自動圖例（雙語／等寬與真實線寬切換／多欄與符號說明）、線網標題框與指北針，皆支援畫布自由拖曳、四角一鍵貼齊與無損匯出。按 ? 可隨時查閱完整指南。
             </div>
           </>
         )}

@@ -65,6 +65,7 @@ const EditorWorkspace: React.FC = () => {
     deleteStationGroup,
     deleteTransferFrame,
     deleteBackdropShape,
+    hideWidget,
     importProject,
     newBlankProject,
   } = useEditorStore();
@@ -195,8 +196,13 @@ const EditorWorkspace: React.FC = () => {
         return;
       }
 
-      // 選取模式下按 Delete 刪除目前選中之轉乘框、合併站群、車站或路徑
+      // 選取模式下按 Delete 刪除目前選中之轉乘框、合併站群、車站、路徑、底圖或隱藏版面元件
       if (e.key === 'Delete' && state.activeTool === 'select') {
+        if (state.selection.widgetKey) {
+          e.preventDefault();
+          hideWidget(state.selection.widgetKey);
+          return;
+        }
         if (state.selection.transferFrameIds.length > 0) {
           e.preventDefault();
           state.selection.transferFrameIds.forEach((fid) =>
@@ -292,11 +298,13 @@ const EditorWorkspace: React.FC = () => {
     state.selection.groupIds,
     state.selection.transferFrameIds,
     state.selection.backdropIds,
+    state.selection.widgetKey,
     deletePath,
     deleteStations,
     deleteStationGroup,
     deleteTransferFrame,
     deleteBackdropShape,
+    hideWidget,
   ]);
 
   return (

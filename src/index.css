@@ -2473,5 +2473,118 @@ select {
   flex-shrink: 0;
 }
 
+/* ============================================================================
+   V2D：世界座標版面元件（自動圖例、線網標題框、指北針）與四角一鍵貼齊列
+   ============================================================================ */
+
+.context-card.is-indigo-card {
+  background: linear-gradient(
+    180deg,
+    rgba(79, 70, 229, 0.08) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(79, 70, 229, 0.34);
+}
+
+.corner-snap-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.corner-snap-btn {
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 4px;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.corner-snap-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.widget-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.widget-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.widget-toggle-row:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-chrome);
+}
+
+.widget-toggle-row.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.widget-toggle-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.widget-toggle-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.widget-toggle-icon.is-on {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.widget-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.widget-toggle-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.widget-toggle-sub {
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+
 
 

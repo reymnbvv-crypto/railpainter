@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, EyeOff, LocateFixed } from 'lucide-react';
 import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
-import type { GridPoint, ProjectData, Station } from '../types/map';
+import type { GridPoint, MapWidgetKey, ProjectData, Station } from '../types/map';
 import {
   applyInsertBackdropVertex,
   applyMoveBackdropVertex,
@@ -49,6 +49,7 @@ import { LabelsLayer, type LabelEntityKind } from './LabelsLayer';
 import { LinesLayer } from './LinesLayer';
 import { StationsLayer, StationSymbol } from './StationsLayer';
 import { TransferFramesLayer } from './TransferFramesLayer';
+import { WidgetsLayer } from './WidgetsLayer';
 
 interface MapCanvasProps {
   canvasContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -123,6 +124,15 @@ type DragSession =
       startGrid: GridPoint;
       baseProject: ProjectData;
       moved: boolean;
+    }
+  | {
+      kind: 'widget';
+      widgetKey: MapWidgetKey;
+      startGrid: GridPoint;
+      origX: number;
+      origY: number;
+      baseProject: ProjectData;
+      moved: boolean;
     };
 
 export const MapCanvas: React.FC<MapCanvasProps> = ({
@@ -157,6 +167,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     commitBackdropShape,
     deleteBackdropShape,
     deleteBackdropVertex,
+    hideWidget,
   } = useEditorStore();
 
   const {
@@ -218,10 +229,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     startPoint: GridPoint;
   } | null>(null);
 
-  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖平移與頂點）
+  // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖與版面元件拖曳）
   const dragSessionRef = useRef<DragSession | null>(null);
 
-  // 橡皮擦懸停預覽（線段、車站、轉乘框或水域底圖）
+  // 橡皮擦懸停預覽（線段、車站、轉乘框、水域底圖或版面元件）
   const [eraserHover, setEraserHover] = useState<{
     pathId: string;
     segIndex: number;
@@ -235,6 +246,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const [hoveredEraseBackdropId, setHoveredEraseBackdropId] = useState<string | null>(
     null
   );
+  const [hoveredEraseWidgetKey, setHoveredEraseWidgetKey] =
+    useState<MapWidgetKey | null>(null);
 
   // 放站磁吸預覽
   const [stationSnapPreview, setStationSnapPreview] =
@@ -264,6 +277,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setHoveredEraseStationId(null);
     setHoveredEraseFrameId(null);
     setHoveredEraseBackdropId(null);
+    setHoveredEraseWidgetKey(null);
     setStationSnapPreview(null);
     setSpanHover(null);
     setMarqueeBox(null);
@@ -868,6 +882,55 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ]
   );
 
+  // 世界座標版面元件（自動圖例／線網標題框／指北針）點選、網格吸附拖曳與橡皮擦隱藏處理
+  const handleWidgetPointerDown = useCallback(
+    (widgetKey: MapWidgetKey, e: React.PointerEvent<SVGGElement>) => {
+      if (spacePressed || e.button !== 0) return;
+
+      if (activeTool === 'eraser') {
+        e.stopPropagation();
+        hideWidget(widgetKey);
+        setHoveredEraseWidgetKey(null);
+        return;
+      }
+
+      if (activeTool === 'select') {
+        e.stopPropagation();
+        const coords = getGridCoordsFromClient(e.clientX, e.clientY);
+        const widget = state.project.mapWidgets[widgetKey];
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: [],
+          groupIds: [],
+          transferFrameIds: [],
+          crossingKey: null,
+          backdropIds: [],
+          widgetKey,
+        });
+        if (coords && widget) {
+          dragSessionRef.current = {
+            kind: 'widget',
+            widgetKey,
+            startGrid: coords.snapped,
+            origX: widget.x,
+            origY: widget.y,
+            baseProject: state.project,
+            moved: false,
+          };
+        }
+      }
+    },
+    [
+      spacePressed,
+      activeTool,
+      hideWidget,
+      getGridCoordsFromClient,
+      setSelection,
+      state.project,
+    ]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     // 若正在點擊拉線或繪製底圖中，右鍵直接提交並結束目前草稿（不足最少點數則取消）
     if (
@@ -1247,6 +1310,27 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           );
           setProjectSilent(() => nextProject);
         }
+      } else if (session.kind === 'widget') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextX = Math.round((session.origX + dx) * 100) / 100;
+          const nextY = Math.round((session.origY + dy) * 100) / 100;
+          const baseWidget = session.baseProject.mapWidgets[session.widgetKey];
+          setProjectSilent(() => ({
+            ...session.baseProject,
+            mapWidgets: {
+              ...session.baseProject.mapWidgets,
+              [session.widgetKey]: {
+                ...baseWidget,
+                x: nextX,
+                y: nextY,
+              },
+            },
+          }));
+        }
       }
       return;
     }
@@ -1301,7 +1385,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     // 橡皮擦懸停高亮
     if (activeTool === 'eraser') {
-      if (hoveredEraseStationId || hoveredEraseFrameId || hoveredEraseBackdropId) {
+      if (
+        hoveredEraseStationId ||
+        hoveredEraseFrameId ||
+        hoveredEraseBackdropId ||
+        hoveredEraseWidgetKey
+      ) {
         setEraserHover(null);
       } else {
         const hit = findNearestPathSegment(coords.raw, paths, lines, 0.65);
@@ -1435,6 +1524,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setHoveredEraseStationId(null);
       setHoveredEraseFrameId(null);
       setHoveredEraseBackdropId(null);
+      setHoveredEraseWidgetKey(null);
       setStationSnapPreview(null);
       setSpanHover(null);
     }
@@ -1986,7 +2076,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             onLabelPointerDown={handleLabelPointerDown}
           />
 
-          {/* 第 7 層：編輯互動覆蓋層 */}
+          {/* 第 7 層：世界座標版面元件層（自動圖例、線網標題框、指北針） */}
+          <WidgetsLayer
+            project={state.project}
+            selectedWidgetKey={selection.widgetKey ?? null}
+            interactive={activeTool === 'select' || activeTool === 'eraser'}
+            isEraserTool={activeTool === 'eraser'}
+            hoveredEraseWidgetKey={
+              activeTool === 'eraser' ? hoveredEraseWidgetKey : null
+            }
+            onWidgetPointerDown={handleWidgetPointerDown}
+            onWidgetHover={
+              activeTool === 'eraser' ? setHoveredEraseWidgetKey : undefined
+            }
+          />
+
+          {/* 第 8 層：編輯互動覆蓋層 */}
           <g id="layer-overlay">
             {/* 矩形框選預覽（選取 V / 合併 M / 轉乘框 T） */}
             {marqueeBox && (() => {
