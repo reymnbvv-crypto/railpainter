@@ -9,6 +9,7 @@ import type {
   RailLine,
   TitleBlockConfig,
 } from '../types/map';
+import { getPathConstituentLineIds } from './compositeGeometry';
 import { GRID_UNIT } from './grid';
 
 /** 估算中英混排文字在 SVG 中的安全寬度（世界像素） */
@@ -72,7 +73,7 @@ export function createDefaultMapWidgets(
   };
 }
 
-/** 取得目前應顯示於自動圖例中的路線清單（依 zIndex 由上而下排序，與右側面板一致） */
+/** 取得目前應顯示於自動圖例中的路線清單（自動拆解共線統計組成原線、絕不列出共線模板，依 zIndex 由上而下排序） */
 export function resolveLegendLines(
   project: ProjectData,
   config: LegendWidgetConfig
@@ -83,7 +84,18 @@ export function resolveLegendLines(
 
   if (!config.onlyUsedLines) return visibleLines;
 
-  const usedLineIds = new Set(Object.values(project.paths).map((p) => p.lineId));
+  const usedLineIds = new Set<string>();
+  for (const p of Object.values(project.paths)) {
+    const constituentIds = getPathConstituentLineIds(
+      p,
+      project.compositeTemplates,
+      project.lines,
+      true
+    );
+    for (const lid of constituentIds) {
+      usedLineIds.add(lid);
+    }
+  }
   const usedVisible = visibleLines.filter((l) => usedLineIds.has(l.id));
   // 若畫布尚無路徑，退回列出全部可見路線以免圖例為空
   return usedVisible.length > 0 ? usedVisible : visibleLines;

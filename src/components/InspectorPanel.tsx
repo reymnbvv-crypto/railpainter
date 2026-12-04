@@ -106,6 +106,7 @@ import {
 import {
   getLinesPassingThroughPoint,
   getStationStoredLineCode,
+  resolveCompositeStationLayout,
   sortStationPassingLines,
   suggestBestLabelAnchor,
 } from '../utils/stationGeometry';
@@ -2201,9 +2202,24 @@ export const InspectorPanel: React.FC = () => {
   const selectedStationPassingLines = selectedStation
     ? sortStationPassingLines(
         selectedStation,
-        getLinesPassingThroughPoint(selectedStation, paths, lines)
+        getLinesPassingThroughPoint(
+          selectedStation,
+          paths,
+          lines,
+          0.08,
+          compositeTemplates,
+          selectedStation.stoppedLaneIds
+        )
       )
     : [];
+  const selectedStationCompositeLayout = selectedStation
+    ? resolveCompositeStationLayout(
+        selectedStation,
+        paths,
+        lines,
+        compositeTemplates
+      )
+    : null;
 
   const selectedGroup =
     state.activeTool !== 'transfer-frame' &&
@@ -2226,7 +2242,14 @@ export const InspectorPanel: React.FC = () => {
         member.id,
         sortStationPassingLines(
           member,
-          getLinesPassingThroughPoint(member, paths, lines)
+          getLinesPassingThroughPoint(
+            member,
+            paths,
+            lines,
+            0.08,
+            compositeTemplates,
+            member.stoppedLaneIds
+          )
         )
       );
     }
@@ -4243,11 +4266,28 @@ export const InspectorPanel: React.FC = () => {
 
             {/* 0A. 選中單一車站時顯示車站編輯卡片 */}
             {selectedStation && (
-              <section className="panel-section context-card">
+              <section
+                className={`panel-section context-card ${
+                  selectedStationCompositeLayout &&
+                  selectedStationCompositeLayout.mode !== 'single'
+                    ? 'is-indigo-card'
+                    : ''
+                }`}
+              >
                 <div className="panel-heading">
                   <span>
-                    編輯車站（1×1）
-                    {selectedStationPassingLines.length >= 2 ? ' · 共點轉乘' : ''}
+                    {selectedStationCompositeLayout &&
+                    selectedStationCompositeLayout.mode !== 'single'
+                      ? `編輯共線車站（${
+                          selectedStationCompositeLayout.mode === 'dotted-pill'
+                            ? '圓點膠囊'
+                            : '無圓點膠囊'
+                        }）`
+                      : '編輯車站（1×1）'}
+                    {!selectedStationCompositeLayout &&
+                    selectedStationPassingLines.length >= 2
+                      ? ' · 共點轉乘'
+                      : ''}
                   </span>
                   <button
                     type="button"
@@ -4422,26 +4462,164 @@ export const InspectorPanel: React.FC = () => {
                   </>
                 )}
 
-                {/* 8 種 1×1 車站視覺樣式 */}
-                <div className="stacked-field">
-                  <span>車站外觀樣式</span>
-                  <div className="chip-row">
-                    {STATION_STYLE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`mini-chip ${
-                          selectedStation.style === opt.value ? 'is-active' : ''
-                        }`}
-                        onClick={() =>
-                          updateStation(selectedStation.id, { style: opt.value }, true)
-                        }
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                {/* 共線車站專屬外觀與停靠軌道設定（當車站位於多軌共線上時顯示） */}
+                {selectedStationCompositeLayout && (
+                  <div className="composite-station-box">
+                    <div className="stacked-field">
+                      <span>共線膠囊外觀</span>
+                      <div className="chip-row">
+                        {(
+                          [
+                            { value: 'dotted-pill', label: '圓點膠囊（預設）' },
+                            { value: 'clean-pill', label: '無圓點膠囊' },
+                            { value: 'single', label: '退回單點' },
+                          ] as const
+                        ).map((opt) => {
+                          const curMode =
+                            selectedStation.compositeMode ?? 'dotted-pill';
+                          return (
+                            <button
+                              key={`comp-st-mode-${opt.value}`}
+                              id={`btn-station-comp-mode-${opt.value}`}
+                              type="button"
+                              className={`mini-chip ${
+                                curMode === opt.value ? 'is-active' : ''
+                              }`}
+                              onClick={() =>
+                                updateStation(
+                                  selectedStation.id,
+                                  {
+                                    compositeMode:
+                                      opt.value === 'dotted-pill'
+                                        ? undefined
+                                        : opt.value,
+                                  },
+                                  true
+                                )
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="stacked-field">
+                      <div className="field-row">
+                        <span>停靠軌道（支援快慢車過站不停）</span>
+                        {selectedStationCompositeLayout.hasBypassLanes && (
+                          <button
+                            type="button"
+                            className="link-reset-btn"
+                            onClick={() =>
+                              updateStation(
+                                selectedStation.id,
+                                { stoppedLaneIds: undefined },
+                                true
+                              )
+                            }
+                          >
+                            全軌停靠
+                          </button>
+                        )}
+                      </div>
+                      <div className="chip-row">
+                        {selectedStationCompositeLayout.allVisibleLanes.map(
+                          (lane, idx) => {
+                            const activeSet = new Set(
+                              selectedStationCompositeLayout.stoppedLanes.map(
+                                (sl) => sl.id
+                              )
+                            );
+                            const isStopped = activeSet.has(lane.id);
+                            const isLastStopped =
+                              isStopped && activeSet.size <= 1;
+
+                            const handleToggleLane = () => {
+                              if (isLastStopped) return;
+                              const nextSet = new Set(activeSet);
+                              if (isStopped) nextSet.delete(lane.id);
+                              else nextSet.add(lane.id);
+
+                              const allChecked =
+                                selectedStationCompositeLayout.allVisibleLanes.every(
+                                  (l) => nextSet.has(l.id)
+                                );
+                              updateStation(
+                                selectedStation.id,
+                                {
+                                  stoppedLaneIds: allChecked
+                                    ? undefined
+                                    : Array.from(nextSet),
+                                },
+                                true
+                              );
+                            };
+
+                            return (
+                              <button
+                                key={`stop-lane-${lane.id}`}
+                                type="button"
+                                className={`composite-stop-chip ${
+                                  isStopped ? 'is-stopped' : 'is-bypass'
+                                }`}
+                                disabled={isLastStopped}
+                                title={
+                                  isLastStopped
+                                    ? '至少須保留一條停靠軌道'
+                                    : isStopped
+                                      ? '點擊設為過站不停（不繪製停靠圓點）'
+                                      : '點擊恢復於此站停靠'
+                                }
+                                onClick={handleToggleLane}
+                              >
+                                <span
+                                  className="composite-line-dot"
+                                  style={{ backgroundColor: lane.line.color }}
+                                />
+                                <span>
+                                  #{idx + 1} {lane.line.code || lane.line.name}
+                                </span>
+                                <span className="composite-stop-flag">
+                                  {isStopped ? '停' : '過'}
+                                </span>
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {/* 8 種 1×1 車站視覺樣式（非共線站或切換至「退回單點」時顯示） */}
+                {(!selectedStationCompositeLayout ||
+                  selectedStationCompositeLayout.mode === 'single') && (
+                  <div className="stacked-field">
+                    <span>車站外觀樣式</span>
+                    <div className="chip-row">
+                      {STATION_STYLE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={`mini-chip ${
+                            selectedStation.style === opt.value ? 'is-active' : ''
+                          }`}
+                          onClick={() =>
+                            updateStation(
+                              selectedStation.id,
+                              { style: opt.value },
+                              true
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* 車站層級角色 */}
                 <div className="stacked-field">

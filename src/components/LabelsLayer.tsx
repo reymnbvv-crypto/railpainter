@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import type {
+  CompositeTemplate,
   GlobalTriState,
   LabelAnchor,
   LabelAuxIcon,
@@ -25,6 +26,7 @@ import {
 import {
   getLinesPassingThroughPoint,
   getStationStoredLineCode,
+  resolveCompositeStationLayout,
   resolveStationLineBadges,
   sortStationPassingLines,
 } from '../utils/stationGeometry';
@@ -37,6 +39,7 @@ interface LabelsLayerProps {
   transferFrames: Record<string, TransferFrame>;
   paths: Record<string, RailPath>;
   lines: Record<string, RailLine>;
+  compositeTemplates?: Record<string, CompositeTemplate>;
   settings: MapSettings;
   isSelectTool: boolean;
   selectedStationIds: string[];
@@ -118,16 +121,24 @@ function getAnchorPlacement(
   }
 }
 
-/** 彙整成員車站群經過之路線並配對最適路線編號徽章 */
+/** 彙整成員車站群經過之路線並配對最適路線編號徽章（支援共線拆解去重與停靠軌道過濾） */
 function resolveLineBadges(
   memberStations: Station[],
   paths: Record<string, RailPath>,
-  lines: Record<string, RailLine>
+  lines: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>
 ): LineBadgeItem[] {
   // 獨立單站：完全依該站自訂之各線編號與顯示順序產生徽章
   if (memberStations.length === 1) {
     const st = memberStations[0];
-    const passing = getLinesPassingThroughPoint(st, paths, lines);
+    const passing = getLinesPassingThroughPoint(
+      st,
+      paths,
+      lines,
+      0.08,
+      compositeTemplates,
+      st.stoppedLaneIds
+    );
     return resolveStationLineBadges(st, passing).map((b) => ({
       lineId: b.lineId,
       code: b.code.slice(0, 6),
@@ -141,7 +152,14 @@ function resolveLineBadges(
   for (const st of memberStations) {
     const passing = sortStationPassingLines(
       st,
-      getLinesPassingThroughPoint(st, paths, lines)
+      getLinesPassingThroughPoint(
+        st,
+        paths,
+        lines,
+        0.08,
+        compositeTemplates,
+        st.stoppedLaneIds
+      )
     );
     passingByStation.set(st.id, passing);
     for (const l of passing) {
@@ -637,6 +655,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
   transferFrames,
   paths,
   lines,
+  compositeTemplates,
   settings,
   isSelectTool,
   selectedStationIds,
@@ -662,25 +681,37 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
       if (hiddenStationIds.has(st.id)) continue;
       if (!st.label.visible || !st.label.name.trim()) continue;
 
-      const badges = resolveLineBadges([st], paths, lines);
-      const r =
-        st.style === 'minor'
-          ? GRID_UNIT * 0.3
-          : st.style === 'interchange-ring'
-            ? GRID_UNIT * (st.role === 'terminus' ? 0.6 : 0.56)
-            : st.style === 'badge' && badges.length >= 2
+      const badges = resolveLineBadges([st], paths, lines, compositeTemplates);
+      const compLayout = resolveCompositeStationLayout(
+        st,
+        paths,
+        lines,
+        compositeTemplates
+      );
+      let worldBox: WorldBox;
+      if (compLayout && compLayout.mode !== 'single') {
+        worldBox = compLayout.worldBox;
+      } else {
+        const r =
+          st.style === 'minor'
+            ? GRID_UNIT * 0.3
+            : st.style === 'interchange-ring'
               ? GRID_UNIT * (st.role === 'terminus' ? 0.6 : 0.56)
-              : st.role === 'terminus'
-                ? GRID_UNIT * 0.5
-                : GRID_UNIT * 0.46;
-      const wx = st.x * GRID_UNIT;
-      const wy = st.y * GRID_UNIT;
+              : st.style === 'badge' && badges.length >= 2
+                ? GRID_UNIT * (st.role === 'terminus' ? 0.6 : 0.56)
+                : st.role === 'terminus'
+                  ? GRID_UNIT * 0.5
+                  : GRID_UNIT * 0.46;
+        const wx = st.x * GRID_UNIT;
+        const wy = st.y * GRID_UNIT;
+        worldBox = { minX: wx - r, maxX: wx + r, minY: wy - r, maxY: wy + r };
+      }
 
       list.push({
         kind: 'station',
         entityId: st.id,
         label: st.label,
-        worldBox: { minX: wx - r, maxX: wx + r, minY: wy - r, maxY: wy + r },
+        worldBox,
         badges,
         emphasize: st.role === 'terminus',
         isSelected: selectedStationSet.has(st.id),
@@ -707,7 +738,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
           minY: bounds.minY * GRID_UNIT - halfOuter,
           maxY: bounds.maxY * GRID_UNIT + halfOuter,
         },
-        badges: resolveLineBadges(members, paths, lines),
+        badges: resolveLineBadges(members, paths, lines, compositeTemplates),
         emphasize: true,
         isSelected: selectedGroupSet.has(group.id),
       });
@@ -728,7 +759,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
         entityId: frame.id,
         label: frame.label,
         worldBox: box,
-        badges: resolveLineBadges(allMembers, paths, lines),
+        badges: resolveLineBadges(allMembers, paths, lines, compositeTemplates),
         emphasize: true,
         isSelected: selectedFrameSet.has(frame.id),
       });
@@ -742,6 +773,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
     transferFrames,
     paths,
     lines,
+    compositeTemplates,
     selectedStationIds,
     selectedGroupIds,
     selectedFrameIds,

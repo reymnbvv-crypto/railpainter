@@ -59,6 +59,7 @@ import {
 import {
   findNearestGridPointOnLines,
   findStationSpanOnPath,
+  resolveCompositeStationLayout,
   type LineSnapResult,
   type StationSpanHit,
 } from '../utils/stationGeometry';
@@ -1167,14 +1168,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 1) 放置車站工具 (S)：優先磁吸至既有路線上的網格點，點一下即新增車站
+    // 1) 放置車站工具 (S)：優先磁吸至既有單線或寬共線上的網格點，點一下即新增車站
     if (activeTool === 'station') {
       e.preventDefault();
       const snapRes = findNearestGridPointOnLines(
         coords.raw,
         paths,
         lines,
-        effectiveSnapStep
+        effectiveSnapStep,
+        0.62,
+        compositeTemplates
       );
       placeStation(snapRes.point);
       return;
@@ -1381,7 +1384,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           setProjectSilent(() => nextProject);
         }
       } else if (session.kind === 'station') {
-        // 拖曳車站：靠近線路自動沿線滑動，按住 Shift 可強制脫離路線自由放置
+        // 拖曳車站：靠近單線或寬共線自動沿線滑動，按住 Shift 可強制脫離路線自由放置
         const targetPt = e.shiftKey
           ? coords.snapped
           : findNearestGridPointOnLines(
@@ -1389,7 +1392,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               session.baseProject.paths,
               session.baseProject.lines,
               effectiveSnapStep,
-              0.68
+              0.68,
+              session.baseProject.compositeTemplates
             ).point;
         setCursorGrid(targetPt);
 
@@ -1552,13 +1556,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 放站模式即時線上磁吸預覽
+    // 放站模式即時線上磁吸預覽（支援單線與寬共線走廊）
     if (activeTool === 'station') {
       const snapRes = findNearestGridPointOnLines(
         coords.raw,
         paths,
         lines,
-        effectiveSnapStep
+        effectiveSnapStep,
+        0.62,
+        compositeTemplates
       );
       setStationSnapPreview(snapRes);
       setCursorGrid(snapRes.point);
@@ -2127,6 +2133,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   }, [activeTool, stationSnapPreview, defaultStationStyle]);
 
+  const previewStationCompositeLayout = useMemo(() => {
+    if (!previewStation) return null;
+    return resolveCompositeStationLayout(
+      previewStation,
+      paths,
+      lines,
+      compositeTemplates
+    );
+  }, [previewStation, paths, lines, compositeTemplates]);
+
   // 地理浮水印與自由文字標註工具 (A) 即時幽靈預覽物件
   const previewAnnotation: TextAnnotation | null = useMemo(() => {
     if (activeTool !== 'annotation' || !cursorGrid) return null;
@@ -2412,6 +2428,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             stationGroups={stationGroups}
             paths={paths}
             lines={lines}
+            compositeTemplates={compositeTemplates}
             backgroundColor={settings.backgroundColor}
             selectedStationIds={selection.stationIds}
             selectedGroupIds={selection.groupIds}
@@ -2458,6 +2475,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             transferFrames={transferFrames}
             paths={paths}
             lines={lines}
+            compositeTemplates={compositeTemplates}
             settings={settings}
             isSelectTool={activeTool === 'select'}
             selectedStationIds={selection.stationIds}
@@ -2944,26 +2962,45 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </g>
             )}
 
-            {/* 放站工具 (S) 即時磁吸幽靈車站預覽 */}
+            {/* 放站工具 (S) 即時磁吸幽靈車站預覽（位於共線上時自動預覽旋轉圓點膠囊） */}
             {previewStation && stationSnapPreview && !isPanning && !spacePressed && (
               <g
                 transform={`translate(${stationSnapPreview.point.x * GRID_UNIT}, ${
                   stationSnapPreview.point.y * GRID_UNIT
                 })`}
-                opacity={0.82}
+                opacity={0.86}
                 pointerEvents="none"
               >
-                {stationSnapPreview.isOnLine && (
-                  <circle
-                    r={GRID_UNIT * 0.62}
-                    fill="rgba(14, 98, 198, 0.12)"
-                    stroke="#0E62C6"
-                    strokeWidth={1.8 / viewport.zoom}
-                  />
-                )}
+                {stationSnapPreview.isOnLine &&
+                  (previewStationCompositeLayout ? (
+                    <g
+                      transform={`rotate(${Number(
+                        previewStationCompositeLayout.normalAngleDeg.toFixed(2)
+                      )})`}
+                    >
+                      <rect
+                        x={previewStationCompositeLayout.pillX0 - 5}
+                        y={-previewStationCompositeLayout.pillRadius - 5}
+                        width={previewStationCompositeLayout.pillLength + 10}
+                        height={previewStationCompositeLayout.pillThickness + 10}
+                        rx={previewStationCompositeLayout.pillRadius + 5}
+                        fill="rgba(99, 102, 241, 0.14)"
+                        stroke="#6366F1"
+                        strokeWidth={1.8 / viewport.zoom}
+                      />
+                    </g>
+                  ) : (
+                    <circle
+                      r={GRID_UNIT * 0.62}
+                      fill="rgba(14, 98, 198, 0.12)"
+                      stroke="#0E62C6"
+                      strokeWidth={1.8 / viewport.zoom}
+                    />
+                  ))}
                 <StationSymbol
                   station={previewStation}
                   passingLines={stationSnapPreview.passingLines}
+                  compositeLayout={previewStationCompositeLayout}
                   backgroundColor={settings.backgroundColor}
                 />
               </g>

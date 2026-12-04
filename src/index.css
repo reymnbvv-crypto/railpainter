@@ -3471,6 +3471,80 @@ select {
   border-color: rgba(129, 140, 248, 0.5);
 }
 
+/* 共線車站設定與停靠軌道切換（V3 階段 3D） */
+.composite-station-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  background: rgba(99, 102, 241, 0.05);
+}
+
+.composite-stop-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.composite-stop-chip.is-stopped {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.composite-stop-chip.is-bypass {
+  opacity: 0.52;
+  border-style: dashed;
+}
+
+.composite-stop-chip:hover:not(:disabled) {
+  border-color: #6366f1;
+  opacity: 1;
+}
+
+.composite-stop-chip:disabled {
+  cursor: not-allowed;
+}
+
+.composite-stop-flag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(99, 102, 241, 0.16);
+  color: #4f46e5;
+}
+
+.composite-stop-chip.is-bypass .composite-stop-flag {
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+}
+
+:root[data-ui-theme='dark'] .composite-station-box {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(129, 140, 248, 0.34);
+}
+
+:root[data-ui-theme='dark'] .composite-stop-chip.is-stopped {
+  background: rgba(129, 140, 248, 0.2);
+  border-color: rgba(129, 140, 248, 0.48);
+}
+
+:root[data-ui-theme='dark'] .composite-stop-flag {
+  background: rgba(129, 140, 248, 0.25);
+  color: #c7d2fe;
+}
+
 
 
 

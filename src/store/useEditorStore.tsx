@@ -2599,7 +2599,9 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           const passingLines = getLinesPassingThroughPoint(
             point,
             prev.paths,
-            prev.lines
+            prev.lines,
+            0.08,
+            prev.compositeTemplates
           );
           const anchor = suggestBestLabelAnchor(point, prev.paths);
           const { badgeCode, lineCodes } = generateNextLineCodes(
@@ -2717,7 +2719,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         const passingLines = sortStationPassingLines(
           target,
-          getLinesPassingThroughPoint(target, prev.paths, prev.lines)
+          getLinesPassingThroughPoint(
+            target,
+            prev.paths,
+            prev.lines,
+            0.08,
+            prev.compositeTemplates,
+            target.stoppedLaneIds
+          )
         );
         const nextLineCodes: Record<string, string> = { ...(target.lineCodes ?? {}) };
         // 先保留其他經過路線尚未遷移的舊版 badgeCode，避免更新單線時覆蓋他線編號
@@ -2884,7 +2893,14 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (!st) continue;
           const passing = sortStationPassingLines(
             st,
-            getLinesPassingThroughPoint(st, prev.paths, prev.lines)
+            getLinesPassingThroughPoint(
+              st,
+              prev.paths,
+              prev.lines,
+              0.08,
+              prev.compositeTemplates,
+              st.stoppedLaneIds
+            )
           );
           if (!passing.some((l) => l.id === lineId)) continue;
 

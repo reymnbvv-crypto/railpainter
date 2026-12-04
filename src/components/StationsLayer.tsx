@@ -1,11 +1,17 @@
 import React, { useMemo } from 'react';
 import type {
+  CompositeTemplate,
   RailLine,
   RailPath,
   Station,
   StationGroup,
 } from '../types/map';
-import { CANVAS_BG_LIGHT, getCanvasPalette, GRID_UNIT } from '../utils/grid';
+import {
+  CANVAS_BG_LIGHT,
+  getCanvasPalette,
+  getHexLuminance,
+  GRID_UNIT,
+} from '../utils/grid';
 import {
   buildUnionOutlineEdges,
   computePillGeometry,
@@ -19,8 +25,10 @@ import {
 } from '../utils/groupGeometry';
 import {
   getLinesPassingThroughPoint,
+  resolveCompositeStationLayout,
   resolveStationLineBadges,
   sortStationPassingLines,
+  type CompositeStationLayout,
 } from '../utils/stationGeometry';
 
 interface StationsLayerProps {
@@ -28,6 +36,7 @@ interface StationsLayerProps {
   stationGroups: Record<string, StationGroup>;
   paths: Record<string, RailPath>;
   lines: Record<string, RailLine>;
+  compositeTemplates?: Record<string, CompositeTemplate>;
   backgroundColor?: string;
   selectedStationIds: string[];
   selectedGroupIds: string[];
@@ -375,10 +384,11 @@ function renderSplitBadgeBox(
   );
 }
 
-/** 渲染單一 1×1 車站圖示（共 8 種經典軌道交通樣式，自動支援多線共點轉乘強化與純中性雙環轉乘） */
+/** 渲染單一 1×1 車站圖示或共線圓點／無圓點膠囊車站（自動垂直軌道切線含 ±45° 旋轉與深淺底高對比適配） */
 export const StationSymbol: React.FC<{
   station: Station;
   passingLines: RailLine[];
+  compositeLayout?: CompositeStationLayout | null;
   backgroundColor?: string;
   isSelected?: boolean;
   selectionHighlightKind?: 'select' | 'merge' | 'transfer';
@@ -386,6 +396,7 @@ export const StationSymbol: React.FC<{
 }> = ({
   station,
   passingLines,
+  compositeLayout,
   backgroundColor = CANVAS_BG_LIGHT,
   isSelected,
   selectionHighlightKind = 'select',
@@ -394,6 +405,102 @@ export const StationSymbol: React.FC<{
   const palette = getCanvasPalette(backgroundColor);
   const neutralStroke = palette.stationNeutralStroke;
   const neutralFill = palette.stationNeutralFill;
+
+  // 共線車站：預設「圓點膠囊 (dotted-pill)」，可切換「無圓點膠囊 (clean-pill)」或退回單點 (single)
+  if (compositeLayout && compositeLayout.mode !== 'single') {
+    const fillLum = getHexLuminance(neutralFill);
+    const {
+      normalAngleDeg,
+      pillX0,
+      pillLength,
+      pillThickness,
+      pillRadius,
+      strokeWidth,
+      dots,
+      mode,
+    } = compositeLayout;
+    const haloPad = 4.6;
+    const compHighlightStroke =
+      selectionHighlightKind === 'merge'
+        ? '#0D9488'
+        : selectionHighlightKind === 'transfer'
+          ? '#7C3AED'
+          : palette.selectionStroke;
+    const compHighlightFill =
+      selectionHighlightKind === 'merge'
+        ? 'rgba(20, 184, 166, 0.22)'
+        : selectionHighlightKind === 'transfer'
+          ? 'rgba(124, 58, 237, 0.18)'
+          : 'none';
+
+    return (
+      <g transform={`rotate(${Number(normalAngleDeg.toFixed(2))})`}>
+        {/* 膠囊主體：深淺畫布自動高對比填色與外框 */}
+        <rect
+          x={pillX0}
+          y={-pillRadius}
+          width={pillLength}
+          height={pillThickness}
+          rx={pillRadius}
+          fill={neutralFill}
+          stroke={neutralStroke}
+          strokeWidth={strokeWidth}
+        />
+
+        {/* 圓點膠囊模式：於每條停靠軌道正中央繪製對應路線色圓點 */}
+        {mode === 'dotted-pill' &&
+          dots.map((dot) => {
+            const lowContrast =
+              Math.abs(getHexLuminance(dot.color) - fillLum) < 0.14;
+            return (
+              <circle
+                key={`comp-dot-${dot.laneId}`}
+                cx={dot.offsetPx}
+                cy={0}
+                r={dot.dotRadius}
+                fill={dot.color}
+                stroke={lowContrast ? neutralStroke : 'none'}
+                strokeWidth={lowContrast ? 1.1 : 0}
+              />
+            );
+          })}
+
+        {isSelected && (
+          <rect
+            data-export-exclude="true"
+            x={pillX0 - haloPad}
+            y={-pillRadius - haloPad}
+            width={pillLength + haloPad * 2}
+            height={pillThickness + haloPad * 2}
+            rx={pillRadius + haloPad}
+            fill={compHighlightFill}
+            stroke={compHighlightStroke}
+            strokeWidth={selectionHighlightKind === 'select' ? 2 : 2.5}
+            strokeDasharray={
+              selectionHighlightKind === 'select' ? '4 3' : undefined
+            }
+            pointerEvents="none"
+          />
+        )}
+
+        {isEraseHover && (
+          <rect
+            data-export-exclude="true"
+            x={pillX0 - haloPad + 0.6}
+            y={-pillRadius - haloPad + 0.6}
+            width={pillLength + (haloPad - 0.6) * 2}
+            height={pillThickness + (haloPad - 0.6) * 2}
+            rx={pillRadius + haloPad - 0.6}
+            fill="rgba(225, 29, 72, 0.2)"
+            stroke="#E11D48"
+            strokeWidth={2.2}
+            pointerEvents="none"
+          />
+        )}
+      </g>
+    );
+  }
+
   const orderedLines = sortStationPassingLines(station, passingLines);
   const primaryColor = orderedLines[0]?.color ?? palette.stationStandaloneBadgeFill;
   const secondaryColor = orderedLines[1]?.color ?? null;
@@ -642,6 +749,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
   stationGroups,
   paths,
   lines,
+  compositeTemplates,
   backgroundColor = CANVAS_BG_LIGHT,
   selectedStationIds,
   selectedGroupIds,
@@ -665,14 +773,37 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
     [selectedGroupIds]
   );
 
-  // 快取每個車站經過之路線清單，避免大圖滑鼠移動時重複幾何掃描
+  // 快取每個車站經過之路線清單（自動拆解共線組成線並尊重停靠軌道過濾）
   const passingLinesById = useMemo(() => {
     const map = new Map<string, RailLine[]>();
     for (const st of Object.values(stations)) {
-      map.set(st.id, getLinesPassingThroughPoint(st, paths, lines));
+      map.set(
+        st.id,
+        getLinesPassingThroughPoint(
+          st,
+          paths,
+          lines,
+          0.08,
+          compositeTemplates,
+          st.stoppedLaneIds
+        )
+      );
     }
     return map;
-  }, [stations, paths, lines]);
+  }, [stations, paths, lines, compositeTemplates]);
+
+  // 快取每個獨立車站之共線膠囊幾何（位於共線路徑上時自動啟用圓點／無圓點膠囊）
+  const compositeLayoutById = useMemo(() => {
+    const map = new Map<string, CompositeStationLayout | null>();
+    for (const st of Object.values(stations)) {
+      if (st.groupId && stationGroups[st.groupId]) continue;
+      map.set(
+        st.id,
+        resolveCompositeStationLayout(st, paths, lines, compositeTemplates)
+      );
+    }
+    return map;
+  }, [stations, stationGroups, paths, lines, compositeTemplates]);
 
   // 未歸屬任何有效合併站群的獨立單站
   const standaloneStations = useMemo(
@@ -699,11 +830,12 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
 
   return (
     <g id="layer-stations">
-      {/* 1. 獨立單站（1×1） */}
+      {/* 1. 獨立單站（1×1 或共線圓點／無圓點膠囊車站） */}
       {standaloneStations.map((st) => {
         const wx = st.x * GRID_UNIT;
         const wy = st.y * GRID_UNIT;
         const passingLines = passingLinesById.get(st.id) ?? [];
+        const compositeLayout = compositeLayoutById.get(st.id) ?? null;
         const isSelected = selectedStationSet.has(st.id);
         const isEraseHover = hoveredEraseStationId === st.id;
 
@@ -728,6 +860,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
             <StationSymbol
               station={st}
               passingLines={passingLines}
+              compositeLayout={compositeLayout}
               backgroundColor={backgroundColor}
               isSelected={isSelected}
               selectionHighlightKind={selectionHighlightKind}

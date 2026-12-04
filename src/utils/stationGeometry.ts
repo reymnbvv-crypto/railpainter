@@ -1,4 +1,6 @@
 import type {
+  CompositeStationMode,
+  CompositeTemplate,
   GridPoint,
   GridSnapStep,
   LabelAnchor,
@@ -7,7 +9,14 @@ import type {
   RailPath,
   Station,
 } from '../types/map';
-import { clamp, createId, snapCoord, snapPoint } from './grid';
+import {
+  getPathEffectiveWidthGrid,
+  resolvePathCompositeSpec,
+  type ResolvedCompositeLane,
+  type ResolvedCompositeSpec,
+} from './compositeGeometry';
+import { clamp, createId, GRID_UNIT, snapCoord, snapPoint } from './grid';
+import type { WorldBox } from './groupGeometry';
 import {
   findPointOnPath,
   pointDist,
@@ -19,25 +28,263 @@ import { rebindOrDetachJunctions } from './pathMutations';
 
 const EPS = 1e-4;
 
-/** 取得所有經過指定網格點的可見路線（依 zIndex 由高至低排序） */
+/** 取得所有經過指定網格點的可見路線（自動拆解共線組成路線、去重同線自組合並尊重停靠軌道設定，依 zIndex 由高至低排序） */
 export function getLinesPassingThroughPoint(
   point: GridPoint,
   paths: Record<string, RailPath>,
   lines: Record<string, RailLine>,
-  tolerance = 0.08
+  tolerance = 0.08,
+  compositeTemplates?: Record<string, CompositeTemplate>,
+  stoppedLaneIds?: string[]
 ): RailLine[] {
   const matchedIds = new Set<string>();
+  const stopSet =
+    stoppedLaneIds && stoppedLaneIds.length > 0
+      ? new Set(stoppedLaneIds)
+      : null;
+
   for (const path of Object.values(paths)) {
+    if (path.points.length < 2) continue;
+    const compSpec = resolvePathCompositeSpec(path, compositeTemplates, lines);
+
+    if (compSpec) {
+      if (!compSpec.hasVisibleLane) continue;
+      if (!findPointOnPath(point, path, tolerance)) continue;
+
+      const visibleLanes = compSpec.lanes.filter((lane) => lane.visible);
+      const filteredLanes =
+        stopSet && visibleLanes.some((lane) => stopSet.has(lane.id))
+          ? visibleLanes.filter((lane) => stopSet.has(lane.id))
+          : visibleLanes;
+
+      for (const lane of filteredLanes) {
+        matchedIds.add(lane.lineId);
+      }
+      continue;
+    }
+
     const line = lines[path.lineId];
-    if (!line || !line.visible || path.points.length < 2) continue;
+    if (!line || !line.visible) continue;
     if (findPointOnPath(point, path, tolerance)) {
       matchedIds.add(line.id);
     }
   }
+
   return Array.from(matchedIds)
     .map((id) => lines[id])
     .filter((l): l is RailLine => Boolean(l))
     .sort((a, b) => b.zIndex - a.zIndex);
+}
+
+/** 共線膠囊車站單顆圓點幾何定義（於垂直切線之旋轉座標系中，沿局部 X 軸排布） */
+export interface CompositeStationDot {
+  laneId: string;
+  lineId: string;
+  color: string;
+  offsetPx: number;
+  dotRadius: number;
+}
+
+/** 共線車站完整向量排版幾何（含自動垂直切線旋轉角、圓點清單、過站不停篩選與精準旋轉後世界外接框） */
+export interface CompositeStationLayout {
+  pathId: string;
+  spec: ResolvedCompositeSpec;
+  mode: CompositeStationMode;
+  /** 該共線路徑所有可見子軌（供右側面板「停靠軌道」勾選清單使用） */
+  allVisibleLanes: ResolvedCompositeLane[];
+  /** 實際停靠之子軌清單（支援快慢車過站不停） */
+  stoppedLanes: ResolvedCompositeLane[];
+  /** 是否處於部分軌道停靠（過站不停）模式 */
+  hasBypassLanes: boolean;
+  /** 右手法向角度（度）：膠囊局部 +X 軸沿此角對齊共線法向，自動垂直 0°/90°/±45° 軌道 */
+  normalAngleDeg: number;
+  /** 膠囊起訖 X（局部旋轉座標，px） */
+  pillX0: number;
+  pillX1: number;
+  pillLength: number;
+  /** 膠囊厚度（沿軌道切線方向，px）與圓角半徑 */
+  pillThickness: number;
+  pillRadius: number;
+  strokeWidth: number;
+  /** 停靠子軌圓點定義（僅 dotted-pill 繪製） */
+  dots: CompositeStationDot[];
+  /** 精準旋轉後之世界座標外接框（供 LabelsLayer 避讓與匯出邊界使用） */
+  worldBox: WorldBox;
+}
+
+function normVec(dx: number, dy: number): { x: number; y: number } {
+  const l = Math.hypot(dx, dy);
+  return l > EPS ? { x: dx / l, y: dy / l } : { x: 1, y: 0 };
+}
+
+/**
+ * 解析位於共線路徑上之車站膠囊幾何：
+ * - 若車站同時座落於多條共線端點交界（例如三線縮兩線分岔站），優先涵蓋可見子軌數最多／最寬者
+ * - 自動貼合 0° / 90° / ±45° 軌道切線法向（位於折角頂點時自動採角平分線法向）
+ * - 支援圓點膠囊（預設）、無圓點膠囊、單點退回，以及勾選停靠軌道（快慢車過站不停）
+ */
+export function resolveCompositeStationLayout(
+  station: Pick<Station, 'x' | 'y' | 'role' | 'style' | 'compositeMode' | 'stoppedLaneIds'>,
+  paths: Record<string, RailPath>,
+  lines: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>,
+  tolerance = 0.08
+): CompositeStationLayout | null {
+  let best: {
+    path: RailPath;
+    spec: ResolvedCompositeSpec;
+    visibleLanes: ResolvedCompositeLane[];
+    hit: { segmentIndex: number; t: number };
+  } | null = null;
+
+  for (const path of Object.values(paths)) {
+    if (path.points.length < 2) continue;
+    const spec = resolvePathCompositeSpec(path, compositeTemplates, lines);
+    if (!spec || !spec.hasVisibleLane) continue;
+    const hit = findPointOnPath(station, path, tolerance);
+    if (!hit) continue;
+
+    const visibleLanes = spec.lanes.filter((lane) => lane.visible);
+    if (visibleLanes.length < 2) continue;
+
+    if (
+      !best ||
+      visibleLanes.length > best.visibleLanes.length ||
+      (visibleLanes.length === best.visibleLanes.length &&
+        spec.totalWidthGrid > best.spec.totalWidthGrid + 0.001) ||
+      (visibleLanes.length === best.visibleLanes.length &&
+        Math.abs(spec.totalWidthGrid - best.spec.totalWidthGrid) <= 0.001 &&
+        spec.effectiveZIndex > best.spec.effectiveZIndex)
+    ) {
+      best = { path, spec, visibleLanes, hit };
+    }
+  }
+
+  if (!best) return null;
+
+  const { path, spec, visibleLanes, hit } = best;
+  const pts = path.points;
+  const segCount = path.closed ? pts.length : pts.length - 1;
+  const segIdx = clamp(hit.segmentIndex, 0, Math.max(0, segCount - 1));
+  const a = pts[segIdx];
+  const b = pts[(segIdx + 1) % pts.length];
+  let tangent = normVec(b.x - a.x, b.y - a.y);
+
+  // 若車站正好落在折角頂點上，採前後兩段之角平分切線方向，讓膠囊嚴格沿同心圓弧徑向排布
+  if (hit.t <= 0.02 && (segIdx > 0 || path.closed)) {
+    const prevIdx = segIdx > 0 ? segIdx - 1 : segCount - 1;
+    const prevA = pts[prevIdx];
+    const prevB = pts[(prevIdx + 1) % pts.length];
+    const prevTan = normVec(prevB.x - prevA.x, prevB.y - prevA.y);
+    const sumX = prevTan.x + tangent.x;
+    const sumY = prevTan.y + tangent.y;
+    if (Math.hypot(sumX, sumY) > 0.05) {
+      tangent = normVec(sumX, sumY);
+    }
+  } else if (hit.t >= 0.98 && (segIdx < segCount - 1 || path.closed)) {
+    const nextIdx = (segIdx + 1) % segCount;
+    const nextA = pts[nextIdx];
+    const nextB = pts[(nextIdx + 1) % pts.length];
+    const nextTan = normVec(nextB.x - nextA.x, nextB.y - nextA.y);
+    const sumX = tangent.x + nextTan.x;
+    const sumY = tangent.y + nextTan.y;
+    if (Math.hypot(sumX, sumY) > 0.05) {
+      tangent = normVec(sumX, sumY);
+    }
+  }
+
+  // SVG 座標系 (+x 右, +y 下) 中，行進方向之右側法向量 nR = (-ty, tx)
+  const nR = { x: -tangent.y, y: tangent.x };
+  const normalAngleRad = Math.atan2(nR.y, nR.x);
+  const normalAngleDeg = (normalAngleRad * 180) / Math.PI;
+
+  // 解析實際停靠軌道（支援快慢車過站不停；無設定或全數失效時預設全軌停靠）
+  const stopSet =
+    station.stoppedLaneIds && station.stoppedLaneIds.length > 0
+      ? new Set(station.stoppedLaneIds)
+      : null;
+  const matchedStopped =
+    stopSet !== null
+      ? visibleLanes.filter((lane) => stopSet.has(lane.id))
+      : visibleLanes;
+  const stoppedLanes =
+    matchedStopped.length > 0 ? matchedStopped : visibleLanes;
+  const hasBypassLanes = stoppedLanes.length < visibleLanes.length;
+
+  const mode: CompositeStationMode = station.compositeMode ?? 'dotted-pill';
+  const isTerminus = station.role === 'terminus';
+  const isMinor = station.style === 'minor';
+
+  const pillThickness = isMinor ? 14 : isTerminus ? 21 : 18;
+  const pillRadius = pillThickness / 2;
+  const strokeWidth = isMinor ? 2.1 : isTerminus ? 3.0 : 2.6;
+
+  let minEdgePx = Infinity;
+  let maxEdgePx = -Infinity;
+  let minCenterPx = Infinity;
+  let maxCenterPx = -Infinity;
+  for (const lane of stoppedLanes) {
+    minEdgePx = Math.min(minEdgePx, lane.offsetPx - lane.widthPx / 2);
+    maxEdgePx = Math.max(maxEdgePx, lane.offsetPx + lane.widthPx / 2);
+    minCenterPx = Math.min(minCenterPx, lane.offsetPx);
+    maxCenterPx = Math.max(maxCenterPx, lane.offsetPx);
+  }
+
+  const endPad = isTerminus ? 3.2 : 2.5;
+  const pillX0 = Math.min(minEdgePx - endPad, minCenterPx - pillRadius);
+  const pillX1 = Math.max(maxEdgePx + endPad, maxCenterPx + pillRadius);
+  const pillLength = Math.max(pillThickness, pillX1 - pillX0);
+
+  // 每顆圓點半徑依該軌道寬度縮放並受膠囊內徑限制，0.40 格下限保證點間留白清晰不互撞
+  const maxDotInsidePill = Math.max(3.2, pillRadius - strokeWidth * 0.65 - 2.1);
+  const dots: CompositeStationDot[] = stoppedLanes.map((lane) => ({
+    laneId: lane.id,
+    lineId: lane.lineId,
+    color: lane.line.color,
+    offsetPx: lane.offsetPx,
+    dotRadius: Number(
+      Math.min(maxDotInsidePill, Math.max(3.4, lane.widthPx * 0.3)).toFixed(2)
+    ),
+  }));
+
+  // 精準計算旋轉後圓角膠囊於世界座標中的 AABB 外接框（零誤差覆蓋 ±45° 旋轉）
+  const wx = station.x * GRID_UNIT;
+  const wy = station.y * GRID_UNIT;
+  const localCenter = (pillX0 + pillX1) / 2;
+  const halfLen = pillLength / 2;
+  const halfCap = pillRadius + strokeWidth / 2;
+  const segHalf = Math.max(0, halfLen - pillRadius);
+  const cosA = Math.cos(normalAngleRad);
+  const sinA = Math.sin(normalAngleRad);
+  const worldCenterX = wx + localCenter * cosA;
+  const worldCenterY = wy + localCenter * sinA;
+  const halfExtentX = segHalf * Math.abs(cosA) + halfCap + 1.5;
+  const halfExtentY = segHalf * Math.abs(sinA) + halfCap + 1.5;
+
+  const worldBox: WorldBox = {
+    minX: worldCenterX - halfExtentX,
+    maxX: worldCenterX + halfExtentX,
+    minY: worldCenterY - halfExtentY,
+    maxY: worldCenterY + halfExtentY,
+  };
+
+  return {
+    pathId: path.id,
+    spec,
+    mode,
+    allVisibleLanes: visibleLanes,
+    stoppedLanes,
+    hasBypassLanes,
+    normalAngleDeg,
+    pillX0,
+    pillX1,
+    pillLength,
+    pillThickness,
+    pillRadius,
+    strokeWidth,
+    dots,
+    worldBox,
+  };
 }
 
 /** 將一點投影並沿八方位線段對齊到嚴格落於該線段上的網格步進點 */
@@ -95,22 +342,34 @@ export interface LineSnapResult {
 }
 
 /**
- * 放站與拖曳車站用：偵測游標是否靠近既有路線，若靠近則自動磁吸至線上的合法網格點
+ * 放站與拖曳車站用：偵測游標是否靠近既有單線或寬共線走廊，若靠近則自動磁吸至線上的合法網格點
  */
 export function findNearestGridPointOnLines(
   rawGrid: GridPoint,
   paths: Record<string, RailPath>,
   lines: Record<string, RailLine>,
   step: GridSnapStep,
-  thresholdGrid = 0.62
+  thresholdGrid = 0.62,
+  compositeTemplates?: Record<string, CompositeTemplate>
 ): LineSnapResult {
   let bestPoint: GridPoint | null = null;
   let bestPathId: string | null = null;
   let bestDist = Infinity;
 
   for (const path of Object.values(paths)) {
-    const line = lines[path.lineId];
-    if (!line || !line.visible || path.points.length < 2) continue;
+    if (path.points.length < 2) continue;
+    const compSpec = resolvePathCompositeSpec(path, compositeTemplates, lines);
+    if (compSpec) {
+      if (!compSpec.hasVisibleLane) continue;
+    } else {
+      const line = lines[path.lineId];
+      if (!line || !line.visible) continue;
+    }
+
+    const effectiveThreshold = Math.max(
+      thresholdGrid,
+      getPathEffectiveWidthGrid(path, compositeTemplates, lines) / 2 + 0.25
+    );
 
     const pts = path.points;
     const segCount = path.closed ? pts.length : pts.length - 1;
@@ -118,7 +377,7 @@ export function findNearestGridPointOnLines(
       const a = pts[i];
       const b = pts[(i + 1) % pts.length];
       const proj = projectPointToSegment(rawGrid, a, b);
-      if (proj.dist > thresholdGrid) continue;
+      if (proj.dist > effectiveThreshold) continue;
 
       const snappedOnSeg = snapPointOntoOctilinearSegment(rawGrid, a, b, step);
       const distToCursor = pointDist(rawGrid, snappedOnSeg);
@@ -135,12 +394,24 @@ export function findNearestGridPointOnLines(
       point: bestPoint,
       isOnLine: true,
       hitPathId: bestPathId,
-      passingLines: getLinesPassingThroughPoint(bestPoint, paths, lines),
+      passingLines: getLinesPassingThroughPoint(
+        bestPoint,
+        paths,
+        lines,
+        0.08,
+        compositeTemplates
+      ),
     };
   }
 
   const freeSnapped = snapPoint(rawGrid, step);
-  const passingLines = getLinesPassingThroughPoint(freeSnapped, paths, lines);
+  const passingLines = getLinesPassingThroughPoint(
+    freeSnapped,
+    paths,
+    lines,
+    0.08,
+    compositeTemplates
+  );
   return {
     point: freeSnapped,
     isOnLine: passingLines.length > 0,
