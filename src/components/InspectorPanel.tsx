@@ -6296,11 +6296,13 @@ export const InspectorPanel: React.FC = () => {
                 <span className="kbd">按住 Alt</span>
                 <span>拉線翻轉 8 方位折彎</span>
                 <span className="kbd">Tab / F</span>
+                <span>共線調適與站間切段工具</span>
+                <span className="kbd">C</span>
                 <span>立體交叉高低工具</span>
                 <span className="kbd">O</span>
-                <span>水域與地理底圖工具</span>
+                <span>水域與地理底圖工具（其他工具）</span>
                 <span className="kbd">W</span>
-                <span>地理浮水印與自由文字工具</span>
+                <span>地理浮水印與自由文字（其他工具）</span>
                 <span className="kbd">A</span>
                 <span>兩站間線路刪除工具</span>
                 <span className="kbd">X</span>
@@ -6324,7 +6326,7 @@ export const InspectorPanel: React.FC = () => {
             </section>
 
             <div className="stage-note">
-              RailPainter V2 完整就緒：涵蓋 1.0/0.85/0.7/0.5 線寬、全域視覺開關、無站立體交叉（O）、8 方位水域地理底圖與防誤觸鎖定（W）、可拖曳四角貼齊圖例／標題框／指北針，以及雙層地理浮水印與自由文字標註（A）。按 ? 查閱完整指南。
+              RailPainter V3 完整就緒：雙軌深色模式（獨立介面深色＋畫布原色／深色自適配）、精準多軌同心共線與連動模板（C）、單線自由寬度、旋轉圓點／無圓點共線膠囊車站與快慢車過站不停、自動圖例拆解，並完整保留 8 方位底圖（W）、雙層浮水印（A）、立體交叉（O）與無損 SVG／PNG 匯出。按 ? 查閱完整指南。
             </div>
           </>
         )}

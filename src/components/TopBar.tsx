@@ -93,7 +93,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div>
             <h1 className="brand-title">RailPainter</h1>
           </div>
-          <span className="brand-badge">V1</span>
+          <span className="brand-badge">V3</span>
         </div>
 
         <input

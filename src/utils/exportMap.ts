@@ -6,6 +6,7 @@ import {
 } from './compositeGeometry';
 import { getCanvasPalette, GRID_UNIT } from './grid';
 import { sanitizeFilename } from './projectStorage';
+import { resolveCompositeStationLayout } from './stationGeometry';
 import {
   computeLegendLayout,
   computeNorthArrowLayout,
@@ -204,10 +205,23 @@ export function computeExportContentBounds(
     for (const st of Object.values(project.stations)) {
       const wx = st.x * GRID_UNIT;
       const wy = st.y * GRID_UNIT;
-      minX = Math.min(minX, wx - GRID_UNIT * 2);
-      minY = Math.min(minY, wy - GRID_UNIT * 1.5);
-      maxX = Math.max(maxX, wx + GRID_UNIT * 2);
-      maxY = Math.max(maxY, wy + GRID_UNIT * 1.5);
+      const compLayout = resolveCompositeStationLayout(
+        st,
+        project.paths,
+        project.lines,
+        project.compositeTemplates
+      );
+      if (compLayout && compLayout.mode !== 'single') {
+        minX = Math.min(minX, compLayout.worldBox.minX - 6, wx - GRID_UNIT * 2);
+        minY = Math.min(minY, compLayout.worldBox.minY - 6, wy - GRID_UNIT * 1.5);
+        maxX = Math.max(maxX, compLayout.worldBox.maxX + 6, wx + GRID_UNIT * 2);
+        maxY = Math.max(maxY, compLayout.worldBox.maxY + 6, wy + GRID_UNIT * 1.5);
+      } else {
+        minX = Math.min(minX, wx - GRID_UNIT * 2);
+        minY = Math.min(minY, wy - GRID_UNIT * 1.5);
+        maxX = Math.max(maxX, wx + GRID_UNIT * 2);
+        maxY = Math.max(maxY, wy + GRID_UNIT * 1.5);
+      }
       hasAny = true;
     }
     for (const ann of Object.values(project.textAnnotations ?? {})) {
@@ -464,7 +478,7 @@ export function buildCleanExportSvg(
     );
   }
 
-  // 3) 依正式順序複製 6 個內容圖層並清除選取框／命中熱區
+  // 3) 依正式順序複製 10 個內容圖層並清除選取框／命中熱區
   for (const layerId of EXPORT_LAYER_IDS) {
     const srcLayer = svgEl.querySelector(`#${layerId}`);
     if (!srcLayer || srcLayer.childElementCount === 0) continue;
