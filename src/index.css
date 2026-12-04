@@ -3016,6 +3016,461 @@ select {
   border-color: hsl(352, 70%, 50%);
 }
 
+/* ============================================================================
+   共線調適專屬子頁 & 共線控制項（V3 階段 3C）
+   ============================================================================ */
+.composite-subview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  flex-shrink: 0;
+}
+
+.composite-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.composite-back-btn:hover {
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+}
+
+.composite-subview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.composite-subview-title svg {
+  color: #6366f1;
+}
+
+.composite-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.composite-mode-tab {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.composite-mode-tab:hover {
+  color: var(--ink);
+}
+
+.composite-mode-tab.is-active {
+  background: var(--bg-panel);
+  color: #4f46e5;
+  border-color: rgba(99, 102, 241, 0.35);
+  box-shadow: var(--shadow-xs);
+}
+
+.composite-status-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  background: rgba(99, 102, 241, 0.06);
+}
+
+.composite-status-banner.is-detached {
+  border-color: rgba(217, 119, 6, 0.32);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.composite-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.composite-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #4f46e5;
+}
+
+.composite-status-banner.is-detached .composite-status-pill {
+  color: #b45309;
+}
+
+.composite-status-desc {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.composite-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* 視覺斷面預覽條 */
+.composite-ribbon-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.composite-ribbon-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 4px 0 8px;
+}
+
+.composite-ribbon-bars {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  height: 16px;
+  border-radius: 3px;
+  overflow: visible;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+}
+
+.composite-ribbon-bar {
+  height: 100%;
+  min-width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.45);
+  border-radius: 2px;
+}
+
+.composite-ribbon-anchor {
+  position: absolute;
+  bottom: -10px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 6px solid #6366f1;
+}
+
+.composite-ribbon-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+
+/* 子軌道卡片 */
+.composite-lane-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.composite-lane-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.composite-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.composite-lane-swatch {
+  width: 12px;
+  height: 24px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+}
+
+.composite-lane-select {
+  flex: 1;
+  min-width: 0;
+  height: 27px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.composite-lane-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* 共線模板卡片 */
+.composite-tpl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composite-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.composite-tpl-card.is-selected {
+  border-color: rgba(99, 102, 241, 0.55);
+  background: rgba(99, 102, 241, 0.05);
+}
+
+.composite-tpl-card.is-drawing {
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.18);
+}
+
+.composite-tpl-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.composite-tpl-swatches {
+  display: flex;
+  align-items: stretch;
+  height: 22px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  flex-shrink: 0;
+}
+
+.composite-tpl-swatch-seg {
+  min-width: 7px;
+  height: 100%;
+}
+
+.composite-tpl-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.composite-tpl-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composite-tpl-meta {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.composite-tpl-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* 已選取路徑卡片內的共線摘要條與主按鈕 */
+.composite-path-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  background: rgba(99, 102, 241, 0.06);
+}
+
+.composite-entry-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(99, 102, 241, 0.42);
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.composite-entry-btn:hover {
+  background: rgba(99, 102, 241, 0.17);
+  border-color: rgba(99, 102, 241, 0.6);
+}
+
+.composite-entry-btn.is-solid {
+  background: #4f46e5;
+  border-color: #4338ca;
+  color: #fff;
+}
+
+.composite-entry-btn.is-solid:hover {
+  background: #4338ca;
+}
+
+.composite-line-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.composite-line-chip:hover {
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.08);
+}
+
+.composite-line-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.composite-feedback-note {
+  font-size: 11px;
+  color: #4f46e5;
+  font-weight: 500;
+}
+
+/* 深色介面適配 */
+:root[data-ui-theme='dark'] .tool-btn.is-composite.is-active {
+  background: rgba(129, 140, 248, 0.2);
+  color: #a5b4fc;
+  border-color: rgba(129, 140, 248, 0.45);
+}
+
+:root[data-ui-theme='dark'] .tool-flyout-menu {
+  background: hsl(222, 26%, 15%);
+  border-color: var(--border-strong);
+}
+
+:root[data-ui-theme='dark'] .composite-mode-tab.is-active {
+  color: #a5b4fc;
+  border-color: rgba(129, 140, 248, 0.4);
+}
+
+:root[data-ui-theme='dark'] .composite-status-banner {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(129, 140, 248, 0.35);
+}
+
+:root[data-ui-theme='dark'] .composite-status-banner.is-detached {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+
+:root[data-ui-theme='dark'] .composite-status-pill,
+:root[data-ui-theme='dark'] .composite-feedback-note {
+  color: #a5b4fc;
+}
+
+:root[data-ui-theme='dark'] .composite-status-banner.is-detached .composite-status-pill {
+  color: #fbbf24;
+}
+
+:root[data-ui-theme='dark'] .composite-entry-btn {
+  background: rgba(129, 140, 248, 0.16);
+  border-color: rgba(129, 140, 248, 0.42);
+  color: #c7d2fe;
+}
+
+:root[data-ui-theme='dark'] .composite-entry-btn:hover {
+  background: rgba(129, 140, 248, 0.25);
+}
+
+:root[data-ui-theme='dark'] .composite-entry-btn.is-solid {
+  background: #4f46e5;
+  border-color: #6366f1;
+  color: #ffffff;
+}
+
+:root[data-ui-theme='dark'] .composite-path-summary {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(129, 140, 248, 0.32);
+}
+
+:root[data-ui-theme='dark'] .composite-tpl-card.is-selected {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(129, 140, 248, 0.5);
+}
+
 
 
 

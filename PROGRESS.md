@@ -12,13 +12,13 @@
 - `src/utils/backdropGeometry.ts`：5 款地理底圖風格預設（淡藍水域／深藍外海／公園綠地／園區機場／畫布底色島嶼挖空）、8 方位多邊形自動閉合簡化與頂點／中點／平移異動純函式。
 - `src/utils/widgetGeometry.ts`：自動圖例、線網標題框與指北針之確定性純 SVG 排版尺寸量測、預設組態工廠、線網主內容邊界計算與四角（↖↗↙↘）一鍵貼齊座標解算引擎。
 - `src/utils/annotationGeometry.ts`：4 款地理浮水印與自由文字預設（河川水名／行政區浮水印／地標註解／膠囊標註框）、8 方位旋轉循環、多行雙語外接框量測與平移純函式。
-- `src/utils/pathMutations.ts`：拉線提交、頂點移動（連動道岔／車站）、整段直線平移、中點插點與橡皮擦拆分純函式。
-- `src/utils/stationGeometry.ts`：車站線上磁吸、經過路線偵測、各路線獨立編號解析／自訂排序／多線自動遞增、智慧站名方位與「站間線路刪除 (`X`)」弧長區間切割引擎。
+- `src/utils/pathMutations.ts`：拉線提交（防單線誤併入共線）、共線模板拉線提交與三線縮兩線／單線匯入智慧承接對齊、頂點移動（連動道岔／車站）、整段直線平移、中點插點與橡皮擦拆分（完整保留共線與自由寬度屬性）。
+- `src/utils/stationGeometry.ts`：車站線上磁吸、經過路線偵測、各路線獨立編號解析／自訂排序／多線自動遞增、智慧站名方位、「站間線路刪除 (`X`)」與「站間切段轉共線 (`C`)」弧長區間切割引擎。
 - `src/utils/groupGeometry.ts`：合併車站（直線平滑膠囊＋非直線純向量雙層聯集外框）、轉乘框外接框／MST 通道管與資料異動純函式引擎。
 - `src/utils/projectStorage.ts`：`localStorage` 自動暫存（`railpainter_autosave_v1`）、空白專案工廠、`.json` 專案檔結構驗證／正規化（100% 向下相容 V1～V3 全部欄位含共線模板與單線自由寬度）與下載讀取工具。
 - `src/utils/exportMap.ts`：10 層正式內容世界座標邊界計算（含寬共線半寬保護、底圖、雙層文字與版面元件）、深淺畫布自適應網格匯出、獨立無損 `.svg` 向量文件組裝與離屏 Canvas 1x～4x 高解析／透明底 `.png` 匯出引擎。
 - `src/data/presets.ts`：北捷／東京／鐵路色票、雙色鐵路預設組、4 套地圖風格預設集定義與示範線網（5 條雙語路線、8 段路徑、12 座雙語圖示車站、1 組雙連合併站與 1 組轉乘框）。
-- `src/store/useEditorStore.tsx`：狀態引擎（80 步 Undo/Redo、600ms 防抖自動暫存與離頁補存、獨立介面深色模式 `uiTheme` 持久化與系統監聽、刪除路線時共線模板／共線路徑優雅降級清理，以及全元素 CRUD 與風格預設集切換）。
+- `src/store/useEditorStore.tsx`：狀態引擎（80 步 Undo/Redo、600ms 防抖自動暫存與離頁補存、獨立介面深色模式 `uiTheme`、共線調適專屬子頁與共線模板庫連動／脫鉤／翻轉／單段對齊覆寫／模板拉線／單線自由寬度／刪線降級保護，以及全元素 CRUD 與風格預設集切換）。
 - `src/components/BackdropLayer.tsx`：第 1.5 層純向量地理底圖 SVG 渲染器（8 方位圓角河流帶與岸線、閉合圓角多邊形、畫布底色島嶼挖空與底圖鎖定防誤觸穿透）。
 - `src/components/AnnotationsLayer.tsx`：雙層純向量地理浮水印與自由文字 SVG 渲染器（`#layer-annotations-bg` 水域上・路線下、`#layer-annotations-fg` 路線與車站上，支援多行、雙語、字距、旋轉、Halo 與膠囊底框）。
 - `src/components/LinesLayer.tsx`：單線與多軌組合共線混排 SVG 渲染器（支援單線自由寬度、多軌同心共線渲染與四種線型覆寫、深淺畫布自適應空心雙線／虛線／雙色鐵路、過橋描邊、純切段局部覆寫與多軌立體交叉縫隙／平交反轉補丁）。
@@ -26,23 +26,23 @@
 - `src/components/TransferFramesLayer.tsx`：轉乘框多層 SVG 渲染器（底色區 `bg`、啞鈴通道管／虛線連接 `connectors`、實虛線外框與深底自動提亮適配 `fg`）。
 - `src/components/LabelsLayer.tsx`：獨立第 6 層專業站名引擎（橫排／逐字 `<tspan>` 直排／±45° 斜排、主副雙語、WCAG 路線編號徽章、4 款純向量附屬圖示、文字 Halo、深色畫布自動反轉高對比字色、畫布拖曳與 4 項車站視覺全域覆寫）。
 - `src/components/WidgetsLayer.tsx`：第 7 層純向量世界座標版面元件 SVG 渲染器（自動圖例、線網標題框、指北針，支援深淺畫布自動高對比卡片配色，無 foreignObject 與 CSS filter）。
-- `src/components/MapCanvas.tsx`：無限縮放平移 SVG 畫布（整合 10 大工具互動、即時幽靈預覽、深淺畫布自適應網格、網格吸附拖曳與原子 Undo）。
-- `src/components/InspectorPanel.tsx`：右側 3 分頁面板（`路線與元素`｜`底圖與圖例`｜`畫布與全局`，整合全部元素屬性、獨立介面深色選擇器、畫布背景原色／深色快捷切換、地理底圖與鎖定、版面元件開關與四角貼齊、雙層文字管理、風格預設集與全域開關）。
-- `src/components/ExportModal.tsx` / `ShortcutsModal.tsx`：所見即所得匯出預覽與 1x～4x PNG／無損 SVG 匯出彈窗、完整 10 大工具與快捷鍵 V2 指南彈窗（`?`）。
-- `src/components/TopBar.tsx` / `ToolRail.tsx` / `StatusBar.tsx` / `App.tsx`：響應式頂部列（含介面深淺模式一鍵切換鈕）、10 工具列（`V/L/S/O/X/E/M/T/W/A`）、狀態列、浮動 Toast 通知與全域快捷鍵。
+- `src/components/MapCanvas.tsx`：無限縮放平移 SVG 畫布（整合 11 大工具互動、共線工具 `C` 站間切段紫色高亮預覽、共線模板即時多軌同心幽靈預覽與端點智慧承接對齊、深淺畫布自適應網格、網格吸附拖曳與原子 Undo）。
+- `src/components/InspectorPanel.tsx`：右側 3 分頁面板＋可切換之「共線調適專屬子頁」（附 `← 返回`、共線模板庫連動／脫鉤、視覺斷面預覽、單軌 `0.40 ~ 1.50` 格寬度與同線自組合、方向反轉／軌間細縫／四向對齊與一鍵智慧貼齊；已選取路徑卡片附單線自由寬度與共線入口；路線圖層每張卡附「創建共線」按鈕）。
+- `src/components/ExportModal.tsx` / `ShortcutsModal.tsx`：所見即所得匯出預覽與 1x～4x PNG／無損 SVG 匯出彈窗、完整工具與快捷鍵指南彈窗（`?`）。
+- `src/components/TopBar.tsx` / `ToolRail.tsx` / `StatusBar.tsx` / `App.tsx`：響應式頂部列（含介面深淺模式一鍵切換鈕）、重整工具列（`V/L/C/S/O/X/E/M/T`＋「其他工具」展開選單收合 `W/A` 並保留快捷鍵）、狀態列、浮動 Toast 通知與全域快捷鍵。
 
 ## 2. 已完成功能
 - **RailPainter V1 & V2 全部階段完工**：8 方位拉線與道岔、8 種車站與多線獨立編號、合併車站 (`M`)、轉乘框 (`T`)、站間刪線 (`X`)、獨立站名排版與 4 項全域開關、無站交會立體交叉 (`O`)、8 方位地理底圖 (`W`)、世界座標圖例／標題框／指北針、雙層地理浮水印與自由文字 (`A`)、4 套風格預設集、自動暫存／JSON 存讀檔與無損 SVG / 1x～4x PNG 匯出。
-- **RailPainter V3 階段 3A（雙軌深色模式）完工**：獨立編輯器介面深色模式（`淺色 / 深色 / 跟隨系統`，`TopBar` 一鍵切換＋右側三段式選單）、右側「畫布背景色」原色（淺）／深色畫布（`#0F172A`）快捷切換，以及全畫布渲染與 SVG/PNG 匯出深底高對比自動適配。
-- **RailPainter V3 階段 3B（共線型別、單線自由寬度與精準多軌同心偏移幾何引擎）完工**：
-  - 擴充核心資料模型（`CompositeLane`、`CompositeSpec`、`CompositeTemplate`、`CompositeAlignmentOverride`、`RailPath.widthOverride` 與共線連動／脫鉤／翻轉／對齊欄位、`Station.compositeMode`／`stoppedLaneIds`），並實作 V1～V3 向下相容 JSON 正規化與刪線優雅降級防護。
-  - 新增 `src/utils/compositeGeometry.ts` 精準多軌同心偏移引擎：直線嚴格平行平移、轉角嚴格同心圓弧（內彎半徑縮減自動 Miter 回退不打結）、`0.40 ~ 1.50` 格單軌寬度保護、三線縮兩線智慧承接對齊算法與即時多軌幽靈預覽編譯。
-  - 完成 `LinesLayer.tsx` 多軌共線＋單線自由寬度 zIndex 混排渲染（4 種線型、過橋白邊、平切端點防接縫）及 `crossingGeometry.ts` 多軌垂直法線切縫與平交反轉補丁整合，同步更新 `exportMap.ts` 寬共線包絡邊界保護。
+- **RailPainter V3 階段 3A（雙軌深色模式）完工**：獨立介面深色模式（`淺色 / 深色 / 跟隨系統`）、右側畫布原色／深色快捷切換與全畫布／匯出深底高對比自動適配。
+- **RailPainter V3 階段 3B（共線資料模型與精準多軌同心偏移引擎）完工**：`CompositeSpec`／`CompositeTemplate` 型別與 V1～V3 向下相容存讀檔、`compositeGeometry.ts` 同心圓弧偏移與內彎 Miter 回退、`LinesLayer.tsx` 多軌混排＋單線自由寬度渲染與 `crossingGeometry.ts` 多軌切縫補丁。
+- **RailPainter V3 階段 3C（工具列重整、共線調適專屬子頁與三大入口）完工**：
+  - 左側 `ToolRail` 新增共線工具 (`C`) 並將水域區塊 (`W`) 與浮水印文字 (`A`) 收合至「其他工具」展開浮動選單（完整保留 `W` / `A` 快捷鍵）。
+  - 完整打通三大共線入口：畫布 `C` 工具點路線自動切分兩站間區段（`applySplitStationSpan`）並展開調適、右側「已選取路徑」卡片附「共線調適」鍵與單線自由寬度調整、路線清單每張卡附「創建共線」按鈕。
+  - 右側「共線調適專屬子頁」（附 `← 返回` 不遮畫布）：獨立共線模板庫（不進主清單與圖例、修改即時連動全圖、單段修改自動脫鉤並可一鍵恢復或存為模板）、視覺斷面預覽、子軌排序／線型覆寫／`0.40 ~ 1.50` 格寬度下限保護與同線自組合、模板多軌拉線即時幽靈預覽，以及三線縮兩線端點智慧承接對齊。
 
 ## 3. 進行中與待辦事項（Next Steps）
-- **階段 3C**：左側工具列重整（`C` 共線工具＋「其他工具」收合 `W/A`）、右側「共線調適專屬子頁」、連動模板與站間切段轉共線／三線縮兩線智慧對齊。
 - **階段 3D**：共線車站（預設圓點膠囊／無圓點膠囊切換、停靠軌道過站不停、多線徽章與圖例拆解）。
-- **階段 3E**：快捷鍵指南更新、全功能匯出驗證與清理 `PLAN_V3.md`。
+- **階段 3E**：快捷鍵指南與版本標記更新、淺底／深底與共線全功能匯出驗證、清理 `PLAN_V3.md`。
 
 ## 4. 活躍文件導航
 - [`PLAN_V3.md`](./PLAN_V3.md)：RailPainter V3（深色體驗與精準多軌組合共線系統）分階段開發計畫。

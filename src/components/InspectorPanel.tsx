@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowLeftRight,
   ArrowUp,
   ArrowUpDown,
   Combine,
@@ -9,6 +11,9 @@ import {
   Eye,
   EyeOff,
   Frame,
+  Layers,
+  Link2,
+  Link2Off,
   List,
   Lock,
   Monitor,
@@ -16,11 +21,13 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Spline,
   Sun,
   Trash2,
   Type,
   Ungroup,
   Unlock,
+  Wand2,
   Waves,
 } from 'lucide-react';
 import {
@@ -32,6 +39,11 @@ import {
 } from '../data/presets';
 import { useEditorStore, type UiThemeMode } from '../store/useEditorStore';
 import type {
+  CompositeAlignmentMode,
+  CompositeAlignmentOverride,
+  CompositeLane,
+  CompositeSpec,
+  CompositeTemplate,
   CrossingVisualStyle,
   GlobalTriState,
   JunctionTurnMode,
@@ -51,6 +63,7 @@ import type {
   NorthArrowConfig,
   NorthArrowStyle,
   RailLine,
+  RailPath,
   StationGroupInnerStyle,
   StationLabel,
   StationRole,
@@ -64,6 +77,19 @@ import {
   TEXT_ANNOTATION_PRESETS,
 } from '../utils/annotationGeometry';
 import { BACKDROP_STYLE_PRESETS } from '../utils/backdropGeometry';
+import {
+  COMPOSITE_LANE_WIDTH_PRESETS,
+  createCompositeLane,
+  getPathConstituentLineIds,
+  MAX_COMPOSITE_LANE_GAP,
+  MAX_COMPOSITE_LANE_WIDTH,
+  MAX_SINGLE_PATH_WIDTH,
+  MIN_COMPOSITE_LANE_WIDTH,
+  MIN_SINGLE_PATH_WIDTH,
+  resolveCompositeSpecMetrics,
+  resolvePathCompositeSpec,
+  SINGLE_PATH_WIDTH_PRESETS,
+} from '../utils/compositeGeometry';
 import { detectNonStationCrossings } from '../utils/crossingGeometry';
 import {
   CANVAS_BG_DARK,
@@ -958,6 +984,1054 @@ const WidgetPropertyControls: React.FC<{
   );
 };
 
+const COMPOSITE_ALIGN_OPTIONS: {
+  value: CompositeAlignmentMode;
+  label: string;
+}[] = [
+  { value: 'center', label: '置中' },
+  { value: 'left-edge', label: '靠左緣' },
+  { value: 'right-edge', label: '靠右緣' },
+  { value: 'lane', label: '鎖定軌心' },
+];
+
+interface CompositeTuningViewProps {
+  lines: Record<string, RailLine>;
+  displayLines: RailLine[];
+  paths: Record<string, RailPath>;
+  compositeTemplates: Record<string, CompositeTemplate>;
+  editingPathId: string | null;
+  activeTemplateId: string | null;
+  drawingTemplateId: string | null;
+  onClose: () => void;
+  onFocusTemplate: (templateId: string | null) => void;
+  onCreateTemplate: (initialLineId?: string) => void;
+  onUpdateTemplate: (
+    templateId: string,
+    patch: Partial<Omit<CompositeTemplate, 'id'>>,
+    recordHistory?: boolean
+  ) => void;
+  onDeleteTemplate: (templateId: string) => void;
+  onStartDrawTemplate: (templateId: string) => void;
+  onStopDrawTemplate: () => void;
+  onApplyTemplateToPath: (pathId: string, templateId: string) => void;
+  onUpdatePathSpec: (
+    pathId: string,
+    updater: (spec: CompositeSpec) => CompositeSpec,
+    recordHistory?: boolean
+  ) => void;
+  onUpgradeSinglePath: (pathId: string, secondLineId: string) => void;
+  onRelinkPathToTemplate: (pathId: string, templateId?: string) => void;
+  onSavePathAsTemplate: (pathId: string, name?: string) => void;
+  onTogglePathReversed: (pathId: string) => void;
+  onSetPathAlignmentOverride: (
+    pathId: string,
+    override: CompositeAlignmentOverride | null,
+    recordHistory?: boolean
+  ) => void;
+  onSmartAlignPath: (pathId: string) => boolean;
+  onRevertPathToSingle: (pathId: string, keepLineId?: string) => void;
+}
+
+const CompositeTuningView: React.FC<CompositeTuningViewProps> = ({
+  lines,
+  displayLines,
+  paths,
+  compositeTemplates,
+  editingPathId,
+  activeTemplateId,
+  drawingTemplateId,
+  onClose,
+  onFocusTemplate,
+  onCreateTemplate,
+  onUpdateTemplate,
+  onDeleteTemplate,
+  onStartDrawTemplate,
+  onStopDrawTemplate,
+  onApplyTemplateToPath,
+  onUpdatePathSpec,
+  onUpgradeSinglePath,
+  onRelinkPathToTemplate,
+  onSavePathAsTemplate,
+  onTogglePathReversed,
+  onSetPathAlignmentOverride,
+  onSmartAlignPath,
+  onRevertPathToSingle,
+}) => {
+  const [subTab, setSubTab] = useState<'path' | 'templates'>(
+    editingPathId ? 'path' : 'templates'
+  );
+  const [smartAlignFeedback, setSmartAlignFeedback] = useState<string | null>(
+    null
+  );
+
+  useEffect(() => {
+    setSubTab(editingPathId ? 'path' : 'templates');
+    setSmartAlignFeedback(null);
+  }, [editingPathId]);
+
+  const editingPath = editingPathId ? paths[editingPathId] ?? null : null;
+  const effectiveTab: 'path' | 'templates' = editingPath ? subTab : 'templates';
+
+  const templateList = Object.values(compositeTemplates);
+  const activeTemplate =
+    (activeTemplateId ? compositeTemplates[activeTemplateId] : null) ??
+    templateList[0] ??
+    null;
+
+  // 統計每個模板目前被幾段連動中的共線路徑使用
+  const linkedCountByTemplate = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const p of Object.values(paths)) {
+      if (p.compositeTemplateId && !p.compositeDetached) {
+        counts[p.compositeTemplateId] =
+          (counts[p.compositeTemplateId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [paths]);
+
+  const resolvedPathSpec = editingPath
+    ? resolvePathCompositeSpec(editingPath, compositeTemplates, lines)
+    : null;
+  const resolvedActiveTpl = activeTemplate
+    ? resolveCompositeSpecMetrics(activeTemplate, lines)
+    : null;
+
+  const renderRibbonPreview = (
+    spec: ReturnType<typeof resolveCompositeSpecMetrics>
+  ) => {
+    if (!spec) return null;
+    const total = Math.max(0.01, spec.totalWidthGrid);
+    const anchorPct = Math.max(
+      0,
+      Math.min(100, (-spec.minEdgeGrid / total) * 100)
+    );
+    const scalePxPerGrid = Math.min(72, 210 / Math.max(1.2, total));
+
+    return (
+      <div className="composite-ribbon-preview">
+        <div className="composite-ribbon-track">
+          <div
+            className="composite-ribbon-bars"
+            style={{ gap: `${Math.max(0, spec.laneGapGrid * scalePxPerGrid)}px` }}
+          >
+            {spec.lanes.map((lane) => (
+              <div
+                key={`prev-${lane.id}`}
+                className="composite-ribbon-bar"
+                style={{
+                  width: `${Math.max(18, lane.widthGrid * scalePxPerGrid)}px`,
+                  backgroundColor: lane.line.color,
+                  opacity: lane.visible ? 1 : 0.35,
+                }}
+                title={`${lane.line.name} · ${lane.widthGrid.toFixed(2)} 格`}
+              >
+                {lane.line.code || lane.index + 1}
+              </div>
+            ))}
+            <span
+              className="composite-ribbon-anchor"
+              style={{ left: `${anchorPct}%` }}
+              title="網格中心線對齊基準（▲）"
+            />
+          </div>
+        </div>
+        <div className="composite-ribbon-meta">
+          <span>左 → 右（依行進方向）</span>
+          <span className="mono-val">
+            總寬 {spec.totalWidthGrid.toFixed(2)} 格 · {spec.lanes.length} 軌
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  const renderLaneEditorList = (
+    lanes: CompositeLane[],
+    canRemoveToSingle: boolean,
+    onMutateLanes: (
+      updater: (prevLanes: CompositeLane[]) => CompositeLane[],
+      recordHistory?: boolean
+    ) => void
+  ) => (
+    <div className="stacked-field">
+      <div className="field-row">
+        <span>子軌道設定（下限 {MIN_COMPOSITE_LANE_WIDTH} 格）</span>
+        <span className="mono-val">{lanes.length} 軌</span>
+      </div>
+
+      <div className="composite-lane-list">
+        {lanes.map((lane, idx) => {
+          const line = lines[lane.lineId];
+          const canDelete = canRemoveToSingle ? lanes.length >= 2 : lanes.length > 2;
+          return (
+            <div key={lane.id} className="composite-lane-card">
+              <div className="composite-lane-head">
+                <span
+                  className="composite-lane-swatch"
+                  style={{ backgroundColor: line?.color ?? '#64748B' }}
+                />
+                <select
+                  className="composite-lane-select"
+                  value={lane.lineId}
+                  aria-label={`第 ${idx + 1} 條子軌所屬路線`}
+                  onChange={(e) => {
+                    const nextLineId = e.target.value;
+                    onMutateLanes(
+                      (prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, lineId: nextLineId } : item
+                        ),
+                      true
+                    );
+                  }}
+                >
+                  {displayLines.map((optLine) => (
+                    <option key={optLine.id} value={optLine.id}>
+                      {optLine.code ? `[${optLine.code}] ` : ''}
+                      {optLine.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="line-row-actions">
+                  <button
+                    type="button"
+                    className="row-icon-btn"
+                    title="往左側移動一軌"
+                    disabled={idx === 0}
+                    onClick={() =>
+                      onMutateLanes((prev) => {
+                        if (idx <= 0) return prev;
+                        const next = [...prev];
+                        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                        return next;
+                      }, true)
+                    }
+                  >
+                    <ArrowUp size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="row-icon-btn"
+                    title="往右側移動一軌"
+                    disabled={idx === lanes.length - 1}
+                    onClick={() =>
+                      onMutateLanes((prev) => {
+                        if (idx >= prev.length - 1) return prev;
+                        const next = [...prev];
+                        [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                        return next;
+                      }, true)
+                    }
+                  >
+                    <ArrowDown size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="row-icon-btn is-danger"
+                    title={
+                      lanes.length === 2 && canRemoveToSingle
+                        ? '移除此軌並退回單線'
+                        : '移除此子軌'
+                    }
+                    disabled={!canDelete}
+                    onClick={() =>
+                      onMutateLanes(
+                        (prev) => prev.filter((_, i) => i !== idx),
+                        true
+                      )
+                    }
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+
+              {/* 寬度滑桿（0.40 ~ 1.50 格，下限保護圓點膠囊車站） */}
+              <div className="field-row">
+                <span className="field-label">所占寬度</span>
+                <div className="range-group">
+                  <input
+                    type="range"
+                    min={MIN_COMPOSITE_LANE_WIDTH}
+                    max={MAX_COMPOSITE_LANE_WIDTH}
+                    step={0.05}
+                    value={lane.width}
+                    onChange={(e) => {
+                      const nextW = parseFloat(e.target.value);
+                      onMutateLanes(
+                        (prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, width: nextW } : item
+                          ),
+                        false
+                      );
+                    }}
+                  />
+                  <span className="mono-val">{lane.width.toFixed(2)} 格</span>
+                </div>
+              </div>
+
+              <div className="chip-row">
+                {COMPOSITE_LANE_WIDTH_PRESETS.map((presetW) => (
+                  <button
+                    key={`${lane.id}-w-${presetW}`}
+                    type="button"
+                    className={`mini-chip ${
+                      Math.abs(lane.width - presetW) < 0.01 ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      onMutateLanes(
+                        (prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, width: presetW } : item
+                          ),
+                        true
+                      )
+                    }
+                  >
+                    {presetW}
+                  </button>
+                ))}
+              </div>
+
+              {/* 單軌線型覆寫 */}
+              <div className="chip-row">
+                <button
+                  type="button"
+                  className={`mini-chip ${!lane.styleOverride ? 'is-active' : ''}`}
+                  onClick={() =>
+                    onMutateLanes(
+                      (prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? { ...item, styleOverride: undefined }
+                            : item
+                        ),
+                      true
+                    )
+                  }
+                >
+                  跟隨原線
+                </button>
+                {STYLE_OPTIONS.map((opt) => (
+                  <button
+                    key={`${lane.id}-st-${opt.value}`}
+                    type="button"
+                    className={`mini-chip ${
+                      lane.styleOverride === opt.value ? 'is-active' : ''
+                    }`}
+                    onClick={() =>
+                      onMutateLanes(
+                        (prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, styleOverride: opt.value }
+                              : item
+                          ),
+                        true
+                      )
+                    }
+                  >
+                    {STYLE_LABELS[opt.value]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 快速新增子軌道（支援加入不同線或同線自組合） */}
+      <div className="stacked-field">
+        <span className="field-label">＋ 加入子軌道（可選同線自組合）</span>
+        <div className="chip-row">
+          {displayLines.map((line) => (
+            <button
+              key={`add-lane-${line.id}`}
+              type="button"
+              className="composite-line-chip"
+              onClick={() =>
+                onMutateLanes(
+                  (prev) => [
+                    ...prev,
+                    createCompositeLane(
+                      line.id,
+                      Math.max(MIN_COMPOSITE_LANE_WIDTH, Math.min(line.width, 0.5))
+                    ),
+                  ],
+                  true
+                )
+              }
+            >
+              <span
+                className="composite-line-dot"
+                style={{ backgroundColor: line.color }}
+              />
+              <span>{line.code || line.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderAlignmentControls = (
+    alignment: CompositeAlignmentMode,
+    alignmentLaneIndex: number,
+    lateralOffset: number,
+    laneCount: number,
+    lanesForLabel: { id: string; line: RailLine }[],
+    onChangeAlign: (
+      next: CompositeAlignmentOverride,
+      recordHistory: boolean
+    ) => void
+  ) => (
+    <div className="stacked-field">
+      <span>橫向對齊基準（解決共三線縮共兩線位移）</span>
+      <div className="chip-row">
+        {COMPOSITE_ALIGN_OPTIONS.map((opt) => (
+          <button
+            key={`align-${opt.value}`}
+            type="button"
+            className={`mini-chip ${alignment === opt.value ? 'is-active' : ''}`}
+            onClick={() =>
+              onChangeAlign(
+                {
+                  alignment: opt.value,
+                  alignmentLaneIndex:
+                    opt.value === 'lane'
+                      ? Math.min(alignmentLaneIndex, Math.max(0, laneCount - 1))
+                      : undefined,
+                  lateralOffset,
+                },
+                true
+              )
+            }
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      {alignment === 'lane' && (
+        <div className="chip-row">
+          {lanesForLabel.map((item, idx) => (
+            <button
+              key={`align-lane-${item.id}`}
+              type="button"
+              className={`mini-chip ${alignmentLaneIndex === idx ? 'is-active' : ''}`}
+              onClick={() =>
+                onChangeAlign(
+                  {
+                    alignment: 'lane',
+                    alignmentLaneIndex: idx,
+                    lateralOffset,
+                  },
+                  true
+                )
+              }
+            >
+              鎖第 {idx + 1} 軌 ({item.line.code || item.line.name})
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="field-row">
+        <span className="field-label">橫向微調偏移</span>
+        <div className="range-group">
+          <input
+            type="range"
+            min={-1.5}
+            max={1.5}
+            step={0.05}
+            value={lateralOffset}
+            onChange={(e) =>
+              onChangeAlign(
+                {
+                  alignment,
+                  alignmentLaneIndex:
+                    alignment === 'lane' ? alignmentLaneIndex : undefined,
+                  lateralOffset: parseFloat(e.target.value),
+                },
+                false
+              )
+            }
+          />
+          <span className="mono-val">
+            {lateralOffset > 0 ? `+${lateralOffset.toFixed(2)}` : lateralOffset.toFixed(2)}
+          </span>
+          {Math.abs(lateralOffset) > 0.005 && (
+            <button
+              type="button"
+              className="link-reset-btn"
+              onClick={() =>
+                onChangeAlign(
+                  {
+                    alignment,
+                    alignmentLaneIndex:
+                      alignment === 'lane' ? alignmentLaneIndex : undefined,
+                    lateralOffset: 0,
+                  },
+                  true
+                )
+              }
+            >
+              歸零
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <aside className="inspector" aria-label="共線調適專屬子頁">
+      {/* 專屬子頁頂部導覽列（附 ← 返回，絕不遮擋中央畫布） */}
+      <div className="composite-subview-header">
+        <button
+          id="btn-composite-back"
+          type="button"
+          className="composite-back-btn"
+          onClick={onClose}
+        >
+          <ArrowLeft size={14} />
+          <span>返回</span>
+        </button>
+        <span className="composite-subview-title">
+          <Layers size={14} />
+          <span>共線調適</span>
+        </span>
+      </div>
+
+      {/* 若同時有正在調適的路徑，提供「此段路徑」與「共線模板庫」雙視角快切 */}
+      {editingPath && (
+        <div className="composite-mode-tabs">
+          <button
+            id="tab-composite-path"
+            type="button"
+            className={`composite-mode-tab ${effectiveTab === 'path' ? 'is-active' : ''}`}
+            onClick={() => setSubTab('path')}
+          >
+            此段路徑調適
+          </button>
+          <button
+            id="tab-composite-templates"
+            type="button"
+            className={`composite-mode-tab ${
+              effectiveTab === 'templates' ? 'is-active' : ''
+            }`}
+            onClick={() => setSubTab('templates')}
+          >
+            共線模板（{templateList.length}）
+          </button>
+        </div>
+      )}
+
+      <div className="inspector-scroll">
+        {effectiveTab === 'path' && editingPath ? (
+          <>
+            {!resolvedPathSpec ? (
+              /* A1. 單線路徑準備升級為共線 */
+              <section className="panel-section">
+                <div className="panel-heading">
+                  <span>將此段升級為組合共線</span>
+                </div>
+                <div className="composite-status-banner">
+                  <div className="composite-status-top">
+                    <span className="composite-status-pill">
+                      目前單線：{lines[editingPath.lineId]?.name ?? '路線'}
+                    </span>
+                    <span className="mono-val">
+                      {editingPath.points.length} 頂點
+                    </span>
+                  </div>
+                  <div className="composite-status-desc">
+                    選擇第二條路線（或選同一條線自組合），或直接套用既有共線模板，立即將本段轉為精準同心並排共線。
+                  </div>
+                </div>
+
+                <div className="stacked-field">
+                  <span>加入共線夥伴路線（點一下立即組合）</span>
+                  <div className="chip-row">
+                    {displayLines.map((line) => (
+                      <button
+                        key={`upgrade-${line.id}`}
+                        type="button"
+                        className="composite-line-chip"
+                        onClick={() =>
+                          onUpgradeSinglePath(editingPath.id, line.id)
+                        }
+                      >
+                        <span
+                          className="composite-line-dot"
+                          style={{ backgroundColor: line.color }}
+                        />
+                        <span>
+                          {line.name}
+                          {line.id === editingPath.lineId ? '（同線自組）' : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {templateList.length > 0 && (
+                  <div className="stacked-field">
+                    <span>或直接套用現有共線模板（連動更新）</span>
+                    <div className="composite-tpl-list">
+                      {templateList.map((tpl) => {
+                        const metrics = resolveCompositeSpecMetrics(tpl, lines);
+                        return (
+                          <div key={`apply-${tpl.id}`} className="composite-tpl-card">
+                            <div className="composite-tpl-top">
+                              <div className="composite-tpl-swatches">
+                                {tpl.lanes.map((l) => (
+                                  <span
+                                    key={l.id}
+                                    className="composite-tpl-swatch-seg"
+                                    style={{
+                                      backgroundColor:
+                                        lines[l.lineId]?.color ?? '#64748B',
+                                      width: `${Math.max(7, l.width * 14)}px`,
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                              <div className="composite-tpl-info">
+                                <span className="composite-tpl-name">{tpl.name}</span>
+                                <span className="composite-tpl-meta">
+                                  {tpl.lanes.length} 軌 · 總寬{' '}
+                                  {(metrics?.totalWidthGrid ?? 0).toFixed(2)} 格
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className="mini-action-btn is-primary"
+                                onClick={() =>
+                                  onApplyTemplateToPath(editingPath.id, tpl.id)
+                                }
+                              >
+                                套用
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : (
+              /* A2. 已經是共線路徑：顯示連動／脫鉤狀態、斷面預覽、子軌與對齊調適 */
+              <>
+                <section className="panel-section">
+                  <div
+                    className={`composite-status-banner ${
+                      resolvedPathSpec.isLinkedToTemplate ? '' : 'is-detached'
+                    }`}
+                  >
+                    <div className="composite-status-top">
+                      <span className="composite-status-pill">
+                        {resolvedPathSpec.isLinkedToTemplate ? (
+                          <>
+                            <Link2 size={12} />
+                            <span>連動模板：{resolvedPathSpec.templateName}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Link2Off size={12} />
+                            <span>本段獨立共線（已脫鉤）</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    <div className="composite-status-desc">
+                      {resolvedPathSpec.isLinkedToTemplate
+                        ? '左右反轉與橫向對齊可獨立微調不脫鉤；修改下方軌道組成或寬度時將自動轉為本段獨立設定。'
+                        : '本段已獨立調整，不受模板變動影響；可隨時恢復連動或存成新的共用模板。'}
+                    </div>
+                    <div className="composite-status-actions">
+                      {resolvedPathSpec.isLinkedToTemplate &&
+                        resolvedPathSpec.templateId && (
+                          <button
+                            type="button"
+                            className="mini-action-btn is-primary"
+                            onClick={() => {
+                              onFocusTemplate(resolvedPathSpec.templateId);
+                              setSubTab('templates');
+                            }}
+                          >
+                            編輯模板（全圖同步）
+                          </button>
+                        )}
+                      {!resolvedPathSpec.isLinkedToTemplate &&
+                        editingPath.compositeTemplateId &&
+                        compositeTemplates[editingPath.compositeTemplateId] && (
+                          <button
+                            type="button"
+                            className="mini-action-btn is-primary"
+                            onClick={() =>
+                              onRelinkPathToTemplate(editingPath.id)
+                            }
+                          >
+                            <RotateCcw size={11} />
+                            <span>恢復連動模板</span>
+                          </button>
+                        )}
+                      {!resolvedPathSpec.isLinkedToTemplate && (
+                        <button
+                          type="button"
+                          className="mini-action-btn"
+                          onClick={() => onSavePathAsTemplate(editingPath.id)}
+                        >
+                          <Plus size={11} />
+                          <span>存為模板</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mini-action-btn"
+                        onClick={() => onRevertPathToSingle(editingPath.id)}
+                      >
+                        退回單線
+                      </button>
+                    </div>
+                  </div>
+
+                  {renderRibbonPreview(resolvedPathSpec)}
+
+                  {renderLaneEditorList(
+                    resolvedPathSpec.lanes.map((l) => ({
+                      id: l.id,
+                      lineId: l.lineId,
+                      width: l.widthGrid,
+                      styleOverride: l.styleOverride,
+                    })),
+                    true,
+                    (updater, recordHistory = true) =>
+                      onUpdatePathSpec(
+                        editingPath.id,
+                        (prevSpec) => ({
+                          ...prevSpec,
+                          lanes: updater(prevSpec.lanes),
+                        }),
+                        recordHistory
+                      )
+                  )}
+                </section>
+
+                <section className="panel-section">
+                  <div className="panel-heading">
+                    <span>排列方向、軌間細縫與對齊</span>
+                  </div>
+
+                  <div className="chip-row">
+                    <button
+                      id="btn-composite-flip-path"
+                      type="button"
+                      className="mini-action-btn"
+                      onClick={() => onTogglePathReversed(editingPath.id)}
+                    >
+                      <ArrowLeftRight size={12} />
+                      <span>左右反轉排列</span>
+                    </button>
+                    <button
+                      id="btn-composite-smart-align"
+                      type="button"
+                      className="mini-action-btn is-primary"
+                      onClick={() => {
+                        const ok = onSmartAlignPath(editingPath.id);
+                        setSmartAlignFeedback(
+                          ok
+                            ? '已自動對齊相鄰端點之共同軌道！'
+                            : '端點未偵測到可承接的相鄰共線或共軸單線'
+                        );
+                      }}
+                    >
+                      <Wand2 size={12} />
+                      <span>智慧貼齊相鄰端點</span>
+                    </button>
+                  </div>
+                  {smartAlignFeedback && (
+                    <div className="composite-feedback-note">
+                      {smartAlignFeedback}
+                    </div>
+                  )}
+
+                  <div className="field-row">
+                    <span className="field-label">軌間細縫（同線推薦 0.06）</span>
+                    <div className="range-group">
+                      <input
+                        type="range"
+                        min={0}
+                        max={MAX_COMPOSITE_LANE_GAP}
+                        step={0.01}
+                        value={resolvedPathSpec.laneGapGrid}
+                        onChange={(e) => {
+                          const nextGap = parseFloat(e.target.value);
+                          onUpdatePathSpec(
+                            editingPath.id,
+                            (prevSpec) => ({ ...prevSpec, laneGap: nextGap }),
+                            false
+                          );
+                        }}
+                      />
+                      <span className="mono-val">
+                        {resolvedPathSpec.laneGapGrid.toFixed(2)} 格
+                      </span>
+                    </div>
+                  </div>
+
+                  {renderAlignmentControls(
+                    resolvedPathSpec.alignment,
+                    resolvedPathSpec.alignmentLaneIndex,
+                    resolvedPathSpec.lateralOffsetGrid,
+                    resolvedPathSpec.lanes.length,
+                    resolvedPathSpec.lanes,
+                    (nextAlign, recordHistory) =>
+                      onSetPathAlignmentOverride(
+                        editingPath.id,
+                        nextAlign,
+                        recordHistory
+                      )
+                  )}
+                </section>
+              </>
+            )}
+          </>
+        ) : (
+          /* B. 共線模板庫與模板編輯器（僅存於調適頁，不進主路線清單與自動圖例） */
+          <>
+            <section className="panel-section">
+              <div className="panel-heading">
+                <span>共線模板庫（不進自動圖例）</span>
+                <button
+                  id="btn-create-composite-template"
+                  type="button"
+                  className="mini-action-btn is-primary"
+                  onClick={() => onCreateTemplate()}
+                >
+                  <Plus size={12} />
+                  <span>新增模板</span>
+                </button>
+              </div>
+
+              {templateList.length === 0 ? (
+                <div className="micro-tip">
+                  尚未建立任何共線模板。可點擊上方「新增模板」，或於主路線清單點擊任一路線旁的共線圖示快速建立。
+                </div>
+              ) : (
+                <div className="composite-tpl-list">
+                  {templateList.map((tpl) => {
+                    const isSelected = activeTemplate?.id === tpl.id;
+                    const isDrawing = drawingTemplateId === tpl.id;
+                    const metrics = resolveCompositeSpecMetrics(tpl, lines);
+                    const linkedCount = linkedCountByTemplate[tpl.id] ?? 0;
+
+                    return (
+                      <div
+                        key={tpl.id}
+                        className={`composite-tpl-card ${
+                          isSelected ? 'is-selected' : ''
+                        } ${isDrawing ? 'is-drawing' : ''}`}
+                      >
+                        <div
+                          className="composite-tpl-top"
+                          onClick={() => onFocusTemplate(tpl.id)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onFocusTemplate(tpl.id);
+                            }
+                          }}
+                        >
+                          <div className="composite-tpl-swatches">
+                            {tpl.lanes.map((l) => (
+                              <span
+                                key={l.id}
+                                className="composite-tpl-swatch-seg"
+                                style={{
+                                  backgroundColor:
+                                    lines[l.lineId]?.color ?? '#64748B',
+                                  width: `${Math.max(7, l.width * 14)}px`,
+                                }}
+                              />
+                            ))}
+                          </div>
+                          <div className="composite-tpl-info">
+                            <span className="composite-tpl-name">{tpl.name}</span>
+                            <span className="composite-tpl-meta">
+                              {tpl.lanes.length} 軌 ·{' '}
+                              {(metrics?.totalWidthGrid ?? 0).toFixed(2)} 格
+                              {linkedCount > 0 ? ` · 連動 ${linkedCount} 段` : ''}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="row-icon-btn is-danger"
+                            title="刪除此模板（已繪製路徑會自動轉為獨立共線，不會消失）"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteTemplate(tpl.id);
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+
+                        <div className="composite-tpl-actions">
+                          <button
+                            type="button"
+                            className={`mini-action-btn ${
+                              isDrawing ? 'is-primary' : ''
+                            }`}
+                            onClick={() =>
+                              isDrawing
+                                ? onStopDrawTemplate()
+                                : onStartDrawTemplate(tpl.id)
+                            }
+                          >
+                            <Spline size={12} />
+                            <span>
+                              {isDrawing ? '拉線中（點擊退回單線）' : '用此模板拉線'}
+                            </span>
+                          </button>
+                          {editingPath && (
+                            <button
+                              type="button"
+                              className="mini-action-btn"
+                              onClick={() => {
+                                onApplyTemplateToPath(editingPath.id, tpl.id);
+                                setSubTab('path');
+                              }}
+                            >
+                              套用至本段
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {activeTemplate && resolvedActiveTpl && (
+              <section className="panel-section">
+                <div className="panel-heading">
+                  <span>編輯共線模板</span>
+                  <span className="mono-val">
+                    連動 {linkedCountByTemplate[activeTemplate.id] ?? 0} 段
+                  </span>
+                </div>
+
+                <label className="stacked-field">
+                  <span>模板名稱（僅供調適頁辨識，不顯示於圖例）</span>
+                  <input
+                    id="input-composite-template-name"
+                    type="text"
+                    className="text-input"
+                    value={activeTemplate.name}
+                    onChange={(e) =>
+                      onUpdateTemplate(
+                        activeTemplate.id,
+                        { name: e.target.value },
+                        false
+                      )
+                    }
+                  />
+                </label>
+
+                <button
+                  id="btn-draw-active-composite-template"
+                  type="button"
+                  className={`composite-entry-btn ${
+                    drawingTemplateId === activeTemplate.id ? '' : 'is-solid'
+                  }`}
+                  onClick={() =>
+                    drawingTemplateId === activeTemplate.id
+                      ? onStopDrawTemplate()
+                      : onStartDrawTemplate(activeTemplate.id)
+                  }
+                >
+                  <Spline size={14} />
+                  <span>
+                    {drawingTemplateId === activeTemplate.id
+                      ? '正在使用此模板拉線（點擊退回單線）'
+                      : '使用此共線模板拉線 (L)'}
+                  </span>
+                </button>
+
+                {renderRibbonPreview(resolvedActiveTpl)}
+
+                {renderLaneEditorList(
+                  activeTemplate.lanes,
+                  false,
+                  (updater, recordHistory = true) =>
+                    onUpdateTemplate(
+                      activeTemplate.id,
+                      { lanes: updater(activeTemplate.lanes) },
+                      recordHistory
+                    )
+                )}
+
+                <div className="field-row">
+                  <span className="field-label">軌間細縫（同線推薦 0.06）</span>
+                  <div className="range-group">
+                    <input
+                      type="range"
+                      min={0}
+                      max={MAX_COMPOSITE_LANE_GAP}
+                      step={0.01}
+                      value={activeTemplate.laneGap}
+                      onChange={(e) =>
+                        onUpdateTemplate(
+                          activeTemplate.id,
+                          { laneGap: parseFloat(e.target.value) },
+                          false
+                        )
+                      }
+                    />
+                    <span className="mono-val">
+                      {activeTemplate.laneGap.toFixed(2)} 格
+                    </span>
+                  </div>
+                </div>
+
+                {renderAlignmentControls(
+                  resolvedActiveTpl.alignment,
+                  resolvedActiveTpl.alignmentLaneIndex,
+                  resolvedActiveTpl.lateralOffsetGrid,
+                  resolvedActiveTpl.lanes.length,
+                  resolvedActiveTpl.lanes,
+                  (nextAlign, recordHistory) =>
+                    onUpdateTemplate(
+                      activeTemplate.id,
+                      {
+                        alignment: nextAlign.alignment,
+                        alignmentLaneIndex: nextAlign.alignmentLaneIndex,
+                        lateralOffset: nextAlign.lateralOffset,
+                      },
+                      recordHistory
+                    )
+                )}
+
+                <div className="micro-tip">
+                  修改模板的軌道組成或寬度時，畫布上所有連動中的共線路徑皆會即時同步更新。
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};
+
 export const InspectorPanel: React.FC = () => {
   const {
     state,
@@ -973,8 +2047,26 @@ export const InspectorPanel: React.FC = () => {
     deleteLine,
     moveLineOrder,
     updatePath,
+    setPathWidthOverride,
     setSegmentOverride,
     deletePath,
+    openCompositeTuningForPath,
+    openCompositeTuningForTemplate,
+    closeCompositeTuning,
+    createCompositeTemplate,
+    updateCompositeTemplate,
+    deleteCompositeTemplate,
+    startDrawingWithCompositeTemplate,
+    stopDrawingWithCompositeTemplate,
+    applyTemplateToPath,
+    updatePathCompositeSpec,
+    upgradeSinglePathToComposite,
+    relinkPathToCompositeTemplate,
+    savePathAsCompositeTemplate,
+    togglePathCompositeReversed,
+    setPathCompositeAlignmentOverride,
+    applySmartAlignmentToPath,
+    revertPathToSingleLine,
     setDefaultStationStyle,
     updateStation,
     updateStationLabel,
@@ -1203,9 +2295,21 @@ export const InspectorPanel: React.FC = () => {
       ? selectedPath.segmentOverrides?.[selectedSegIdx]
       : undefined;
 
+  const selectedPathCompositeSpec = selectedPath
+    ? resolvePathCompositeSpec(selectedPath, compositeTemplates, lines)
+    : null;
+
   const pathCountByLine = Object.values(paths).reduce<Record<string, number>>(
     (acc, p) => {
-      acc[p.lineId] = (acc[p.lineId] ?? 0) + 1;
+      const constituentIds = getPathConstituentLineIds(
+        p,
+        compositeTemplates,
+        lines,
+        false
+      );
+      for (const lid of constituentIds) {
+        acc[lid] = (acc[lid] ?? 0) + 1;
+      }
       return acc;
     },
     {}
@@ -1216,6 +2320,38 @@ export const InspectorPanel: React.FC = () => {
       ? s.group === 'rail' || s.group === 'general'
       : s.group === swatchGroup
   );
+
+  if (state.compositePanelOpen) {
+    return (
+      <CompositeTuningView
+        lines={lines}
+        displayLines={displayLines}
+        paths={paths}
+        compositeTemplates={compositeTemplates ?? {}}
+        editingPathId={state.editingCompositePathId}
+        activeTemplateId={state.activeCompositeTemplateId}
+        drawingTemplateId={state.drawingCompositeTemplateId}
+        onClose={closeCompositeTuning}
+        onFocusTemplate={(tplId) => openCompositeTuningForTemplate(tplId)}
+        onCreateTemplate={(initialLineId) =>
+          createCompositeTemplate(initialLineId, true)
+        }
+        onUpdateTemplate={updateCompositeTemplate}
+        onDeleteTemplate={deleteCompositeTemplate}
+        onStartDrawTemplate={startDrawingWithCompositeTemplate}
+        onStopDrawTemplate={stopDrawingWithCompositeTemplate}
+        onApplyTemplateToPath={applyTemplateToPath}
+        onUpdatePathSpec={updatePathCompositeSpec}
+        onUpgradeSinglePath={upgradeSinglePathToComposite}
+        onRelinkPathToTemplate={relinkPathToCompositeTemplate}
+        onSavePathAsTemplate={savePathAsCompositeTemplate}
+        onTogglePathReversed={togglePathCompositeReversed}
+        onSetPathAlignmentOverride={setPathCompositeAlignmentOverride}
+        onSmartAlignPath={applySmartAlignmentToPath}
+        onRevertPathToSingle={revertPathToSingleLine}
+      />
+    );
+  }
 
   return (
     <aside className="inspector" aria-label="路線與畫布設定面板">
@@ -3386,13 +4522,21 @@ export const InspectorPanel: React.FC = () => {
               </section>
             )}
 
-            {/* 0C. 選中單一路徑時顯示局部編輯卡片（道岔方向、單段覆寫、環線、刪除） */}
+            {/* 0C. 選中單一路徑時顯示局部編輯卡片（共線調適、單線自由寬度、道岔方向、單段覆寫、環線、刪除） */}
             {selectedPath && (
-              <section className="panel-section context-card">
+              <section
+                className={`panel-section context-card ${
+                  selectedPathCompositeSpec ? 'is-indigo-card' : ''
+                }`}
+              >
                 <div className="panel-heading">
                   <span>
-                    已選取路徑（{selectedPath.points.length} 頂點
-                    {selectedSegIdx != null ? ` · 第 ${selectedSegIdx + 1} 段` : ''}）
+                    {selectedPathCompositeSpec ? '已選取共線路徑' : '已選取路徑'}（
+                    {selectedPath.points.length} 頂點
+                    {!selectedPathCompositeSpec && selectedSegIdx != null
+                      ? ` · 第 ${selectedSegIdx + 1} 段`
+                      : ''}
+                    ）
                   </span>
                   <button
                     type="button"
@@ -3403,6 +4547,131 @@ export const InspectorPanel: React.FC = () => {
                     <Trash2 size={13} />
                   </button>
                 </div>
+
+                {/* 共線摘要列或進入共線調適入口鍵 */}
+                {selectedPathCompositeSpec ? (
+                  <>
+                    <div className="composite-path-summary">
+                      <div className="composite-tpl-swatches">
+                        {selectedPathCompositeSpec.lanes.map((lane) => (
+                          <span
+                            key={`sum-${lane.id}`}
+                            className="composite-tpl-swatch-seg"
+                            style={{
+                              backgroundColor: lane.line.color,
+                              width: `${Math.max(7, lane.widthGrid * 14)}px`,
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="composite-tpl-info">
+                        <span className="composite-tpl-name">
+                          {selectedPathCompositeSpec.lanes
+                            .map((l) => l.line.code || l.line.name)
+                            .join(' ＋ ')}
+                        </span>
+                        <span className="composite-tpl-meta">
+                          總寬 {selectedPathCompositeSpec.totalWidthGrid.toFixed(2)} 格 ·{' '}
+                          {selectedPathCompositeSpec.isLinkedToTemplate
+                            ? `連動：${selectedPathCompositeSpec.templateName}`
+                            : '獨立共線'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      id="btn-selected-path-composite"
+                      type="button"
+                      className="composite-entry-btn is-solid"
+                      onClick={() => openCompositeTuningForPath(selectedPath.id)}
+                    >
+                      <Layers size={14} />
+                      <span>展開共線調適</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      id="btn-selected-path-composite"
+                      type="button"
+                      className="composite-entry-btn"
+                      onClick={() => openCompositeTuningForPath(selectedPath.id)}
+                    >
+                      <Layers size={14} />
+                      <span>共線調適（組合多線／同線雙軌）</span>
+                    </button>
+
+                    {/* 單線個別路徑自由寬度調整（讓同線不同路段可自由寬窄變化） */}
+                    <div className="stacked-field">
+                      <div className="field-row">
+                        <span>本段單線自由寬度</span>
+                        {selectedPath.widthOverride !== undefined && (
+                          <button
+                            type="button"
+                            className="link-reset-btn"
+                            onClick={() =>
+                              setPathWidthOverride(selectedPath.id, undefined, true)
+                            }
+                          >
+                            恢復路線預設
+                          </button>
+                        )}
+                      </div>
+                      <div className="range-group">
+                        <input
+                          type="range"
+                          min={MIN_SINGLE_PATH_WIDTH}
+                          max={MAX_SINGLE_PATH_WIDTH}
+                          step={0.05}
+                          value={
+                            selectedPath.widthOverride ??
+                            lines[selectedPath.lineId]?.width ??
+                            1
+                          }
+                          onChange={(e) =>
+                            setPathWidthOverride(
+                              selectedPath.id,
+                              parseFloat(e.target.value),
+                              false
+                            )
+                          }
+                        />
+                        <span className="mono-val">
+                          {(
+                            selectedPath.widthOverride ??
+                            lines[selectedPath.lineId]?.width ??
+                            1
+                          ).toFixed(2)}{' '}
+                          格
+                        </span>
+                      </div>
+                      <div className="chip-row">
+                        {SINGLE_PATH_WIDTH_PRESETS.map((presetW) => {
+                          const curW =
+                            selectedPath.widthOverride ??
+                            lines[selectedPath.lineId]?.width ??
+                            1;
+                          return (
+                            <button
+                              key={`path-w-${presetW}`}
+                              type="button"
+                              className={`mini-chip ${
+                                selectedPath.widthOverride !== undefined &&
+                                Math.abs(curW - presetW) < 0.01
+                                  ? 'is-active'
+                                  : ''
+                              }`}
+                              onClick={() =>
+                                setPathWidthOverride(selectedPath.id, presetW, true)
+                              }
+                            >
+                              {presetW}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {selectedPath.points.length >= 3 && (
                   <div className="field-row">
@@ -3423,7 +4692,7 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 )}
 
-                {selectedPath.startJunction && (
+                {!selectedPathCompositeSpec && selectedPath.startJunction && (
                   <div className="stacked-field">
                     <span>起點純線路道岔方向</span>
                     <div className="chip-row">
@@ -3456,7 +4725,7 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 )}
 
-                {selectedPath.endJunction && (
+                {!selectedPathCompositeSpec && selectedPath.endJunction && (
                   <div className="stacked-field">
                     <span>終點純線路道岔方向</span>
                     <div className="chip-row">
@@ -3489,7 +4758,7 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 )}
 
-                {selectedSegIdx != null && (
+                {!selectedPathCompositeSpec && selectedSegIdx != null && (
                   <div className="stacked-field">
                     <div className="field-row">
                       <span>第 {selectedSegIdx + 1} 段局部樣式覆寫</span>
@@ -3634,6 +4903,14 @@ export const InspectorPanel: React.FC = () => {
                         className="line-row-actions"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          title="以此路線創建共線模板"
+                          onClick={() => createCompositeTemplate(line.id, true)}
+                        >
+                          <Layers size={13} />
+                        </button>
                         <button
                           type="button"
                           className="row-icon-btn"
