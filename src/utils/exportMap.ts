@@ -1,6 +1,6 @@
 import type { ProjectData } from '../types/map';
 import { computeAnnotationLocalBox } from './annotationGeometry';
-import { GRID_UNIT } from './grid';
+import { getCanvasPalette, GRID_UNIT } from './grid';
 import { sanitizeFilename } from './projectStorage';
 import {
   computeLegendLayout,
@@ -268,11 +268,13 @@ function appendExportGrid(
   exportSvg: SVGSVGElement,
   defsEl: SVGDefsElement,
   metrics: ExportMetrics,
-  gridStyle: 'lines' | 'dots'
+  gridStyle: 'lines' | 'dots',
+  backgroundColor: string
 ): void {
   const { viewBoxX, viewBoxY, widthPx, heightPx } = metrics;
   const maxX = viewBoxX + widthPx;
   const maxY = viewBoxY + heightPx;
+  const palette = getCanvasPalette(backgroundColor);
   const gridGroup = document.createElementNS(SVG_NS, 'g');
   gridGroup.setAttribute('id', 'export-grid');
 
@@ -294,7 +296,7 @@ function appendExportGrid(
       dot.setAttribute('cx', String(cx));
       dot.setAttribute('cy', String(cy));
       dot.setAttribute('r', '1.35');
-      dot.setAttribute('fill', 'rgba(100, 116, 139, 0.42)');
+      dot.setAttribute('fill', palette.exportGridDot);
       pattern.appendChild(dot);
     }
     defsEl.appendChild(pattern);
@@ -337,7 +339,7 @@ function appendExportGrid(
     const minorPath = document.createElementNS(SVG_NS, 'path');
     minorPath.setAttribute('d', minorParts.join(' '));
     minorPath.setAttribute('fill', 'none');
-    minorPath.setAttribute('stroke', 'rgba(100, 116, 139, 0.17)');
+    minorPath.setAttribute('stroke', palette.exportGridMinorLine);
     minorPath.setAttribute('stroke-width', '1');
     gridGroup.appendChild(minorPath);
   }
@@ -346,7 +348,7 @@ function appendExportGrid(
     const majorPath = document.createElementNS(SVG_NS, 'path');
     majorPath.setAttribute('d', majorParts.join(' '));
     majorPath.setAttribute('fill', 'none');
-    majorPath.setAttribute('stroke', 'rgba(100, 116, 139, 0.34)');
+    majorPath.setAttribute('stroke', palette.exportGridMajorLine);
     majorPath.setAttribute('stroke-width', '1');
     gridGroup.appendChild(majorPath);
   }
@@ -404,7 +406,13 @@ export function buildCleanExportSvg(
 
   // 2) 可選參考網格
   if (options.includeGrid) {
-    appendExportGrid(exportSvg, defsEl, metrics, options.gridStyle);
+    appendExportGrid(
+      exportSvg,
+      defsEl,
+      metrics,
+      options.gridStyle,
+      project.settings.backgroundColor
+    );
   }
 
   // 3) 依正式順序複製 6 個內容圖層並清除選取框／命中熱區

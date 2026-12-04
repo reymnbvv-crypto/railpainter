@@ -2618,6 +2618,270 @@ select {
   font-family: inherit;
 }
 
+/* ============================================================================
+   V3A：雙軌深色模式（獨立介面深色主題 ＋ 畫布原色／深色快捷切換）
+   ============================================================================ */
+
+.ui-theme-opt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.bg-quick-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.bg-quick-btn {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.bg-quick-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.bg-quick-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.bg-quick-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+:root[data-ui-theme='dark'] {
+  /* 深色製圖工作站色系（低疲勞深岩灰＋高辨識強調色） */
+  --bg-chrome: hsl(222, 24%, 11%);
+  --bg-panel: hsl(222, 22%, 14%);
+  --bg-subtle: hsl(222, 20%, 19%);
+  --bg-hover: hsl(222, 20%, 24%);
+  --bg-active: hsl(214, 52%, 22%);
+
+  --border: hsl(220, 18%, 24%);
+  --border-subtle: hsl(220, 18%, 20%);
+  --border-strong: hsl(218, 16%, 34%);
+
+  --ink: hsl(214, 32%, 93%);
+  --ink-secondary: hsl(215, 20%, 76%);
+  --ink-muted: hsl(215, 14%, 58%);
+
+  --accent: hsl(207, 92%, 64%);
+  --accent-hover: hsl(207, 92%, 56%);
+  --accent-solid: hsl(213, 82%, 46%);
+  --accent-solid-hover: hsl(213, 82%, 40%);
+  --accent-soft: hsla(207, 88%, 58%, 0.16);
+  --accent-border: hsla(207, 88%, 64%, 0.45);
+
+  --amber: hsl(38, 95%, 60%);
+  --amber-soft: hsla(38, 95%, 52%, 0.16);
+  --amber-border: hsla(38, 88%, 58%, 0.45);
+
+  --danger: hsl(352, 86%, 64%);
+  --danger-soft: hsla(352, 82%, 54%, 0.18);
+
+  --shadow-xs: 0 1px 2px hsla(222, 50%, 4%, 0.35);
+  --shadow-sm: 0 3px 10px hsla(222, 50%, 4%, 0.45);
+  --shadow-float: 0 10px 28px hsla(222, 55%, 4%, 0.56);
+}
+
+:root[data-ui-theme='dark'] .icon-btn.is-primary-export,
+:root[data-ui-theme='dark'] .primary-full-btn:not(.is-teal):not(.is-violet),
+:root[data-ui-theme='dark'] .mini-action-btn.is-primary,
+:root[data-ui-theme='dark'] .mini-chip.is-active,
+:root[data-ui-theme='dark'] .anchor-cell.is-active,
+:root[data-ui-theme='dark'] .widget-toggle-icon.is-on {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #ffffff;
+}
+
+:root[data-ui-theme='dark'] .icon-btn.is-primary-export:hover:not(:disabled),
+:root[data-ui-theme='dark'] .primary-full-btn:not(.is-teal):not(.is-violet):hover:not(:disabled),
+:root[data-ui-theme='dark'] .mini-action-btn.is-primary:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
+}
+
+:root[data-ui-theme='dark'] .brand-emblem {
+  background: hsl(222, 28%, 22%);
+  box-shadow: inset 0 1px 0 hsla(0, 0%, 100%, 0.1);
+}
+
+:root[data-ui-theme='dark'] .tool-btn::after {
+  background: hsl(222, 24%, 22%);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+}
+
+:root[data-ui-theme='dark'] .tool-btn.is-danger.is-active {
+  border-color: hsla(352, 82%, 60%, 0.5);
+}
+
+:root[data-ui-theme='dark'] .canvas-floating-pill,
+:root[data-ui-theme='dark'] .floating-control-group {
+  background: hsla(222, 24%, 13%, 0.9);
+  border-color: var(--border-strong);
+}
+
+:root[data-ui-theme='dark'] .toggle-switch::after {
+  background: #f8fafc;
+}
+
+:root[data-ui-theme='dark'] .context-card {
+  background: hsla(212, 48%, 20%, 0.42);
+  border-color: var(--accent-border);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-teal-card {
+  background: hsla(172, 52%, 18%, 0.38);
+  border-color: hsla(172, 58%, 45%, 0.45);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-violet-card {
+  background: hsla(262, 46%, 22%, 0.4);
+  border-color: hsla(262, 68%, 62%, 0.45);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-amber-card {
+  background: linear-gradient(
+    180deg,
+    rgba(245, 158, 11, 0.14) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(251, 191, 36, 0.36);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-sky-card {
+  background: linear-gradient(
+    180deg,
+    rgba(14, 165, 233, 0.14) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-indigo-card {
+  background: linear-gradient(
+    180deg,
+    rgba(99, 102, 241, 0.16) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(129, 140, 248, 0.38);
+}
+
+:root[data-ui-theme='dark'] .context-card.is-emerald-card {
+  background: linear-gradient(
+    180deg,
+    rgba(16, 185, 129, 0.14) 0%,
+    var(--bg-panel) 100%
+  );
+  border-color: rgba(52, 211, 153, 0.36);
+}
+
+:root[data-ui-theme='dark'] .label-subpanel {
+  background: hsla(222, 24%, 12%, 0.72);
+}
+
+:root[data-ui-theme='dark'] .tri-state-btn.is-active {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+:root[data-ui-theme='dark'] .tri-state-btn.is-active.is-off {
+  color: #fbbf24;
+}
+
+:root[data-ui-theme='dark'] .global-override-banner {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.34);
+  color: #fde68a;
+}
+
+:root[data-ui-theme='dark'] .crossing-layer-tag.is-top {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+:root[data-ui-theme='dark'] .crossing-dot,
+:root[data-ui-theme='dark'] .backdrop-swatch-chip {
+  border-color: rgba(248, 250, 252, 0.3);
+}
+
+:root[data-ui-theme='dark'] .backdrop-preset-btn.is-active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+:root[data-ui-theme='dark'] .backdrop-layer-row.is-active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+
+:root[data-ui-theme='dark'] .swatch-btn.is-active {
+  border-color: #f8fafc;
+}
+
+:root[data-ui-theme='dark'] .modal-backdrop {
+  background: hsla(222, 48%, 4%, 0.7);
+}
+
+:root[data-ui-theme='dark'] .export-preview-stage {
+  background-color: #161e2e;
+  background-image:
+    linear-gradient(45deg, #212c42 25%, transparent 25%),
+    linear-gradient(-45deg, #212c42 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #212c42 75%),
+    linear-gradient(-45deg, transparent 75%, #212c42 75%);
+}
+
+:root[data-ui-theme='dark'] .export-bg-swatch.is-checker {
+  background-color: #1e293b;
+  background-image:
+    linear-gradient(45deg, #475569 25%, transparent 25%),
+    linear-gradient(-45deg, #475569 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #475569 75%),
+    linear-gradient(-45deg, transparent 75%, #475569 75%);
+}
+
+:root[data-ui-theme='dark'] .app-toast {
+  background: hsl(222, 26%, 20%);
+  border-color: var(--border-strong);
+}
+
+:root[data-ui-theme='dark'] .app-toast.is-success {
+  background: hsl(160, 62%, 22%);
+  border-color: hsl(160, 56%, 36%);
+}
+
+:root[data-ui-theme='dark'] .app-toast.is-error {
+  background: hsl(352, 66%, 34%);
+  border-color: hsl(352, 70%, 50%);
+}
+
+
 
 
 

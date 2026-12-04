@@ -11,9 +11,12 @@ import {
   Frame,
   List,
   Lock,
+  Monitor,
+  Moon,
   Plus,
   RotateCcw,
   Sparkles,
+  Sun,
   Trash2,
   Type,
   Ungroup,
@@ -27,7 +30,7 @@ import {
   TRANSIT_COLOR_SWATCHES,
   type ColorSwatch,
 } from '../data/presets';
-import { useEditorStore } from '../store/useEditorStore';
+import { useEditorStore, type UiThemeMode } from '../store/useEditorStore';
 import type {
   CrossingVisualStyle,
   GlobalTriState,
@@ -62,6 +65,11 @@ import {
 } from '../utils/annotationGeometry';
 import { BACKDROP_STYLE_PRESETS } from '../utils/backdropGeometry';
 import { detectNonStationCrossings } from '../utils/crossingGeometry';
+import {
+  CANVAS_BG_DARK,
+  CANVAS_BG_LIGHT,
+  isDarkBackground,
+} from '../utils/grid';
 import {
   getContrastTextColor,
   getStationGroupMembers,
@@ -953,6 +961,8 @@ const WidgetPropertyControls: React.FC<{
 export const InspectorPanel: React.FC = () => {
   const {
     state,
+    uiTheme,
+    setUiTheme,
     setTool,
     setActiveLineId,
     setSelection,
@@ -4664,6 +4674,42 @@ export const InspectorPanel: React.FC = () => {
             {/* 畫布與網格設定分頁 */}
             <section className="panel-section">
               <div className="panel-heading">
+                <span>介面外觀（獨立於畫布底色）</span>
+              </div>
+
+              <div className="field-row">
+                <span className="field-label">編輯器介面</span>
+                <div className="tri-state-group" role="group" aria-label="編輯器介面外觀">
+                  {(
+                    [
+                      { value: 'light', label: '淺色', Icon: Sun },
+                      { value: 'dark', label: '深色', Icon: Moon },
+                      { value: 'system', label: '系統', Icon: Monitor },
+                    ] as { value: UiThemeMode; label: string; Icon: typeof Sun }[]
+                  ).map(({ value, label, Icon }) => (
+                    <button
+                      key={`ui-theme-${value}`}
+                      id={`btn-ui-theme-${value}`}
+                      type="button"
+                      className={`tri-state-btn ui-theme-opt-btn ${
+                        uiTheme === value ? 'is-active' : ''
+                      }`}
+                      onClick={() => setUiTheme(value)}
+                    >
+                      <Icon size={11} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="micro-tip">
+                切換編輯器深淺色不會改變地圖畫布與匯出成品的底色。
+              </div>
+            </section>
+
+            <section className="panel-section">
+              <div className="panel-heading">
                 <span>畫布與網格設定</span>
               </div>
 
@@ -4679,20 +4725,65 @@ export const InspectorPanel: React.FC = () => {
                 />
               </div>
 
-              <div className="field-row">
-                <span className="field-label">畫布背景色</span>
-                <label className="color-input-btn">
-                  <input
-                    id="input-bg-color"
-                    type="color"
-                    value={settings.backgroundColor}
-                    onChange={(e) =>
-                      updateSettings({ backgroundColor: e.target.value }, true)
-                    }
-                  />
-                  <span>{settings.backgroundColor.toUpperCase()}</span>
-                </label>
-              </div>
+              {(() => {
+                const presetLightBg =
+                  MAP_THEME_PRESETS.find((p) => p.id === settings.themePreset)
+                    ?.backgroundColor ?? CANVAS_BG_LIGHT;
+                const canvasIsDark = isDarkBackground(settings.backgroundColor);
+                return (
+                  <div className="stacked-field">
+                    <div className="field-row">
+                      <span className="field-label">畫布背景色</span>
+                      <label className="color-input-btn">
+                        <input
+                          id="input-bg-color"
+                          type="color"
+                          value={settings.backgroundColor}
+                          onChange={(e) =>
+                            updateSettings({ backgroundColor: e.target.value }, true)
+                          }
+                        />
+                        <span>{settings.backgroundColor.toUpperCase()}</span>
+                      </label>
+                    </div>
+                    <div className="bg-quick-toggle" role="group" aria-label="畫布底色快速切換">
+                      <button
+                        id="btn-canvas-bg-original"
+                        type="button"
+                        className={`bg-quick-btn ${!canvasIsDark ? 'is-active' : ''}`}
+                        onClick={() =>
+                          updateSettings({ backgroundColor: presetLightBg }, true)
+                        }
+                        title={`切換為風格原色（${presetLightBg}）`}
+                      >
+                        <span
+                          className="bg-quick-dot"
+                          style={{ backgroundColor: presetLightBg }}
+                        />
+                        <span>原色（淺）</span>
+                      </button>
+                      <button
+                        id="btn-canvas-bg-dark"
+                        type="button"
+                        className={`bg-quick-btn ${canvasIsDark ? 'is-active' : ''}`}
+                        onClick={() =>
+                          updateSettings({ backgroundColor: CANVAS_BG_DARK }, true)
+                        }
+                        title={`切換為深色畫布（${CANVAS_BG_DARK}）`}
+                      >
+                        <span
+                          className="bg-quick-dot"
+                          style={{ backgroundColor: CANVAS_BG_DARK }}
+                        />
+                        <span>深色畫布</span>
+                      </button>
+                    </div>
+                    <div className="micro-tip">
+                      深色畫布將自動調整站名、網格、圖例與空心線對比色（匯出同步套用）。
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="field-row">
                 <span className="field-label">預設轉彎圓角</span>

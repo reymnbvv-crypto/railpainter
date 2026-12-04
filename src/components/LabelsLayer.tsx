@@ -11,7 +11,7 @@ import type {
   StationLabel,
   TransferFrame,
 } from '../types/map';
-import { GRID_UNIT } from '../utils/grid';
+import { getCanvasPalette, GRID_UNIT } from '../utils/grid';
 import {
   computeTransferFrameWorldBounds,
   getContrastTextColor,
@@ -457,6 +457,7 @@ function renderHorizontalBlock(
   const nameBaselineY = blockTopY + metaH + fontSize * 0.92;
   const subBaselineY = blockTopY + metaH + nameH + subFontSize * 0.9;
 
+  const palette = getCanvasPalette(settings.backgroundColor);
   const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
   const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
   const haloWidth = haloEnabled ? baseHaloW : 0;
@@ -481,7 +482,7 @@ function renderHorizontalBlock(
         fontSize={fontSize}
         fontWeight={isBold ? 700 : 500}
         fontFamily="Noto Sans TC, Inter, sans-serif"
-        fill="#0F172A"
+        fill={palette.labelPrimary}
         stroke={haloStroke}
         strokeWidth={haloWidth}
         strokeLinejoin="round"
@@ -499,7 +500,7 @@ function renderHorizontalBlock(
           fontSize={subFontSize}
           fontWeight={500}
           fontFamily="Inter, Noto Sans TC, sans-serif"
-          fill="#475569"
+          fill={palette.labelSecondary}
           stroke={haloStroke}
           strokeWidth={subHaloWidth}
           strokeLinejoin="round"
@@ -564,6 +565,7 @@ function renderVerticalBlock(
   const metaStartY = blockTopY;
   const firstCharBaselineY = blockTopY + metaH + fontSize * 0.92;
 
+  const palette = getCanvasPalette(settings.backgroundColor);
   const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
   const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
   const haloWidth = haloEnabled ? baseHaloW : 0;
@@ -592,7 +594,7 @@ function renderVerticalBlock(
         fontSize={fontSize}
         fontWeight={isBold ? 700 : 500}
         fontFamily="Noto Sans TC, Inter, sans-serif"
-        fill="#0F172A"
+        fill={palette.labelPrimary}
         stroke={haloStroke}
         strokeWidth={haloWidth}
         strokeLinejoin="round"
@@ -615,7 +617,7 @@ function renderVerticalBlock(
           fontSize={subFontSize}
           fontWeight={500}
           fontFamily="Inter, Noto Sans TC, sans-serif"
-          fill="#475569"
+          fill={palette.labelSecondary}
           stroke={haloStroke}
           strokeWidth={subHaloWidth}
           strokeLinejoin="round"
@@ -820,8 +822,8 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
                 cx={0}
                 cy={0}
                 r={2.5}
-                fill="#0E62C6"
-                opacity={0.75}
+                fill={getCanvasPalette(settings.backgroundColor).selectionStroke}
+                opacity={0.85}
                 pointerEvents="none"
               />
             )}

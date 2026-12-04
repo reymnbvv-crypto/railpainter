@@ -5,7 +5,7 @@ import type {
   TextAnnotationLayer,
 } from '../types/map';
 import { computeAnnotationLocalBox } from '../utils/annotationGeometry';
-import { GRID_UNIT } from '../utils/grid';
+import { getCanvasPalette, GRID_UNIT } from '../utils/grid';
 
 const FONT_SANS =
   "'Noto Sans TC', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
@@ -216,7 +216,7 @@ export const AnnotationsLayer: React.FC<AnnotationsLayerProps> = ({
                 height={box.height + 6}
                 rx={6}
                 fill="none"
-                stroke="#0E62C6"
+                stroke={getCanvasPalette(settings.backgroundColor).selectionStroke}
                 strokeWidth={1.8}
                 strokeDasharray="5 3"
                 pointerEvents="none"

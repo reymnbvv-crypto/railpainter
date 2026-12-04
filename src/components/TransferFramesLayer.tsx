@@ -5,12 +5,24 @@ import type {
   StationGroup,
   TransferFrame,
 } from '../types/map';
-import { GRID_UNIT } from '../utils/grid';
+import { GRID_UNIT, isDarkBackground } from '../utils/grid';
 import {
   buildMinimumSpanningTreeEdges,
   computeTransferFrameWorldBounds,
   getTransferFrameTargetsData,
 } from '../utils/groupGeometry';
+
+/** 在深色畫布上自動提亮內建預設深灰外框色，避免與深底融為一體（自訂彩色原樣保留） */
+function adaptTransferStrokeForCanvas(
+  strokeColor: string,
+  darkCanvas: boolean
+): string {
+  if (!darkCanvas) return strokeColor;
+  const upper = strokeColor.trim().toUpperCase();
+  if (upper === '#0F172A' || upper === '#1E293B') return '#CBD5E1';
+  if (upper === '#334155' || upper === '#475569') return '#94A3B8';
+  return strokeColor;
+}
 
 interface TransferFramesLayerProps {
   /** 渲染圖層層級：bg（底色區，於路線之下）、connectors（啞鈴通道管／虛線連接，於路線之上車站之下）、fg（外框、選取高亮與共名標籤，於車站之上） */
@@ -43,6 +55,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
 }) => {
   const selectedSet = new Set(selectedFrameIds);
   const frameList = Object.values(transferFrames);
+  const darkCanvas = isDarkBackground(settings.backgroundColor);
 
   const groupIdAttr =
     layer === 'bg'
@@ -59,6 +72,10 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
 
         const isSelected = selectedSet.has(frame.id);
         const isEraseHover = hoveredEraseFrameId === frame.id;
+        const effectiveStroke = adaptTransferStrokeForCanvas(
+          frame.strokeColor,
+          darkCanvas
+        );
         const box = computeTransferFrameWorldBounds(frame, stations, stationGroups);
         if (!box) return null;
 
@@ -88,7 +105,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                 height={box.height}
                 rx={box.rx}
                 fill={isEraseHover ? '#E11D48' : frame.fillColor}
-                fillOpacity={isEraseHover ? 0.22 : 0.14}
+                fillOpacity={isEraseHover ? 0.22 : darkCanvas ? 0.22 : 0.14}
               />
             </g>
           );
@@ -113,7 +130,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
             >
               {frame.frameType === 'connector-tube' ? (
                 <>
-                  {/* 啞鈴通道管：背景色細描邊 → 深色外管 → 白色內通道 */}
+                  {/* 啞鈴通道管：背景色細描邊 → 外管 → 內通道 */}
                   {edges.map(([i, j], idx) => {
                     const x1 = centers[i].x * GRID_UNIT;
                     const y1 = centers[i].y * GRID_UNIT;
@@ -136,7 +153,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                           y1={y1}
                           x2={x2}
                           y2={y2}
-                          stroke={isEraseHover ? '#E11D48' : frame.strokeColor}
+                          stroke={isEraseHover ? '#E11D48' : effectiveStroke}
                           strokeWidth={13.5}
                           strokeLinecap="round"
                         />
@@ -145,7 +162,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                           y1={y1}
                           x2={x2}
                           y2={y2}
-                          stroke="#FFFFFF"
+                          stroke={darkCanvas ? '#1E293B' : '#FFFFFF'}
                           strokeWidth={7.5}
                           strokeLinecap="round"
                         />
@@ -189,7 +206,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                           y1={y1}
                           x2={x2}
                           y2={y2}
-                          stroke={isEraseHover ? '#E11D48' : frame.strokeColor}
+                          stroke={isEraseHover ? '#E11D48' : effectiveStroke}
                           strokeWidth={3.2}
                           strokeDasharray="6 4.5"
                           strokeLinecap="round"
@@ -274,7 +291,7 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
                   height={box.height}
                   rx={box.rx}
                   fill="none"
-                  stroke={isEraseHover ? '#E11D48' : frame.strokeColor}
+                  stroke={isEraseHover ? '#E11D48' : effectiveStroke}
                   strokeWidth={
                     frame.frameType === 'tinted-zone'
                       ? 1.6

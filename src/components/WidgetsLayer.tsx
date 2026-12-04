@@ -5,7 +5,7 @@ import type {
   ProjectData,
   RailLine,
 } from '../types/map';
-import { GRID_UNIT } from '../utils/grid';
+import { getCanvasPalette, GRID_UNIT, type CanvasPalette } from '../utils/grid';
 import { getContrastTextColor } from '../utils/groupGeometry';
 import {
   computeLegendLayout,
@@ -38,7 +38,8 @@ const LegendLineSample: React.FC<{
   cy: number;
   width: number;
   lineWidthMode: LegendLineWidthMode;
-}> = ({ line, x, cy, width, lineWidthMode }) => {
+  hollowCoreColor: string;
+}> = ({ line, x, cy, width, lineWidthMode, hollowCoreColor }) => {
   const strokeW =
     lineWidthMode === 'proportional' ? Math.max(4.5, line.width * 11) : 7;
   const x1 = x + strokeW * 0.45;
@@ -98,7 +99,7 @@ const LegendLineSample: React.FC<{
           y1={cy}
           x2={x2}
           y2={cy}
-          stroke="#FFFFFF"
+          stroke={hollowCoreColor}
           strokeWidth={coreW}
           strokeLinecap="round"
         />
@@ -139,15 +140,20 @@ const SymbolKeyIcon: React.FC<{
   kind: SymbolKeyItemLayout['id'];
   cx: number;
   cy: number;
-}> = ({ kind, cx, cy }) => {
+  palette: CanvasPalette;
+}> = ({ kind, cx, cy, palette }) => {
+  const fill = palette.stationNeutralFill;
+  const stroke = palette.stationNeutralStroke;
+  const subStroke = palette.widgetMutedText;
+
   if (kind === 'normal') {
     return (
       <circle
         cx={cx}
         cy={cy}
         r={5}
-        fill="#FFFFFF"
-        stroke="#0F172A"
+        fill={fill}
+        stroke={stroke}
         strokeWidth={2}
       />
     );
@@ -159,16 +165,16 @@ const SymbolKeyIcon: React.FC<{
           cx={cx}
           cy={cy}
           r={6.4}
-          fill="#FFFFFF"
-          stroke="#0F172A"
+          fill={fill}
+          stroke={stroke}
           strokeWidth={1.8}
         />
         <circle
           cx={cx}
           cy={cy}
           r={3.2}
-          fill="#FFFFFF"
-          stroke="#0F172A"
+          fill={fill}
+          stroke={stroke}
           strokeWidth={1.3}
         />
       </g>
@@ -182,8 +188,8 @@ const SymbolKeyIcon: React.FC<{
         width={17}
         height={9.6}
         rx={4.8}
-        fill="#FFFFFF"
-        stroke="#0F172A"
+        fill={fill}
+        stroke={stroke}
         strokeWidth={1.8}
       />
     );
@@ -198,12 +204,12 @@ const SymbolKeyIcon: React.FC<{
           height={10.4}
           rx={3.2}
           fill="none"
-          stroke="#475569"
+          stroke={subStroke}
           strokeWidth={1.3}
           strokeDasharray="2.8 2"
         />
-        <circle cx={cx - 3.6} cy={cy} r={2.3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.2} />
-        <circle cx={cx + 3.6} cy={cy} r={2.3} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1.2} />
+        <circle cx={cx - 3.6} cy={cy} r={2.3} fill={fill} stroke={stroke} strokeWidth={1.2} />
+        <circle cx={cx + 3.6} cy={cy} r={2.3} fill={fill} stroke={stroke} strokeWidth={1.2} />
       </g>
     );
   }
@@ -215,7 +221,7 @@ const SymbolKeyIcon: React.FC<{
         y1={cy}
         x2={cx - 3.4}
         y2={cy}
-        stroke="#64748B"
+        stroke={subStroke}
         strokeWidth={2.2}
         strokeLinecap="round"
       />
@@ -224,7 +230,7 @@ const SymbolKeyIcon: React.FC<{
         y1={cy}
         x2={cx + 8}
         y2={cy}
-        stroke="#64748B"
+        stroke={subStroke}
         strokeWidth={2.2}
         strokeLinecap="round"
       />
@@ -233,7 +239,7 @@ const SymbolKeyIcon: React.FC<{
         y1={cy - 6.5}
         x2={cx}
         y2={cy + 6.5}
-        stroke="#0F172A"
+        stroke={stroke}
         strokeWidth={2.6}
         strokeLinecap="round"
       />
@@ -257,6 +263,10 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
 }) => {
   const { mapWidgets, settings } = project;
   const { legend, titleBlock, northArrow } = mapWidgets;
+  const palette = useMemo(
+    () => getCanvasPalette(settings.backgroundColor),
+    [settings.backgroundColor]
+  );
 
   const legendLayout = useMemo(
     () => (legend.visible ? computeLegendLayout(project, legend) : null),
@@ -322,7 +332,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={baseWidth}
                   height={baseHeight}
                   rx={10}
-                  fill="rgba(15, 23, 42, 0.06)"
+                  fill={palette.widgetCardShadow}
                 />
                 <rect
                   x={0}
@@ -330,14 +340,14 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={baseWidth}
                   height={baseHeight}
                   rx={10}
-                  fill="rgba(255, 255, 255, 0.96)"
-                  stroke="#CBD5E1"
+                  fill={palette.widgetCardBg}
+                  stroke={palette.widgetCardBorder}
                   strokeWidth={1.2}
                 />
                 {isAccent && headerHeight > 0 && (
                   <path
                     d={`M 0 10 A 10 10 0 0 1 10 0 L ${baseWidth - 10} 0 A 10 10 0 0 1 ${baseWidth} 10 L ${baseWidth} ${headerHeight} L 0 ${headerHeight} Z`}
-                    fill="#0F172A"
+                    fill={palette.widgetAccentHeaderBg}
                   />
                 )}
               </>
@@ -357,7 +367,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   y1={2}
                   x2={baseWidth - padX}
                   y2={2}
-                  stroke="#0F172A"
+                  stroke={palette.widgetTitleText}
                   strokeWidth={2}
                 />
               </>
@@ -373,7 +383,11 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontFamily={FONT_SANS}
                     fontSize={13.5}
                     fontWeight={700}
-                    fill={isAccent ? '#FFFFFF' : '#0F172A'}
+                    fill={
+                      isAccent
+                        ? palette.widgetAccentHeaderText
+                        : palette.widgetTitleText
+                    }
                     paintOrder={isMinimal ? 'stroke fill' : undefined}
                     stroke={isMinimal ? settings.backgroundColor : undefined}
                     strokeWidth={isMinimal ? 3 : undefined}
@@ -395,7 +409,11 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontSize={9}
                     fontWeight={600}
                     letterSpacing={1.1}
-                    fill={isAccent ? '#94A3B8' : '#64748B'}
+                    fill={
+                      isAccent
+                        ? palette.widgetAccentHeaderSub
+                        : palette.widgetMutedText
+                    }
                   >
                     {legend.subTitle.trim()}
                   </text>
@@ -406,7 +424,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     y1={padY + headerHeight + 3}
                     x2={baseWidth - padX}
                     y2={padY + headerHeight + 3}
-                    stroke="#E2E8F0"
+                    stroke={palette.widgetDivider}
                     strokeWidth={1}
                   />
                 )}
@@ -428,6 +446,11 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     cy={cy}
                     width={swatchWidth}
                     lineWidthMode={legend.lineWidthMode}
+                    hollowCoreColor={
+                      isMinimal
+                        ? palette.hollowInnerFill
+                        : palette.widgetCardBgOpaque
+                    }
                   />
                   {item.badgeW > 0 && (
                     <g>
@@ -458,7 +481,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontFamily={FONT_SANS}
                     fontSize={12}
                     fontWeight={600}
-                    fill="#0F172A"
+                    fill={palette.widgetTitleText}
                     paintOrder={isMinimal ? 'stroke fill' : undefined}
                     stroke={isMinimal ? settings.backgroundColor : undefined}
                     strokeWidth={isMinimal ? 3 : undefined}
@@ -472,7 +495,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                       fontFamily={FONT_SANS}
                       fontSize={9.5}
                       fontWeight={500}
-                      fill="#64748B"
+                      fill={palette.widgetMutedText}
                       paintOrder={isMinimal ? 'stroke fill' : undefined}
                       stroke={isMinimal ? settings.backgroundColor : undefined}
                       strokeWidth={isMinimal ? 2.5 : undefined}
@@ -490,7 +513,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 y={legendLayout.itemsStartY + 14}
                 fontFamily={FONT_SANS}
                 fontSize={11}
-                fill="#94A3B8"
+                fill={palette.widgetMutedText}
               >
                 尚無可見路線
               </text>
@@ -504,19 +527,24 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   y1={legendLayout.symbolDividerY}
                   x2={baseWidth - padX}
                   y2={legendLayout.symbolDividerY}
-                  stroke="#E2E8F0"
+                  stroke={palette.widgetDivider}
                   strokeWidth={1}
                 />
                 {legendLayout.symbolItems.map((sym) => (
                   <g key={`lg-sym-${sym.id}`}>
-                    <SymbolKeyIcon kind={sym.id} cx={sym.x + 10} cy={sym.y + 6} />
+                    <SymbolKeyIcon
+                      kind={sym.id}
+                      cx={sym.x + 10}
+                      cy={sym.y + 6}
+                      palette={palette}
+                    />
                     <text
                       x={sym.x + 24}
                       y={sym.y + 9.5}
                       fontFamily={FONT_SANS}
                       fontSize={10.5}
                       fontWeight={500}
-                      fill="#475569"
+                      fill={palette.widgetSecondaryText}
                       paintOrder={isMinimal ? 'stroke fill' : undefined}
                       stroke={isMinimal ? settings.backgroundColor : undefined}
                       strokeWidth={isMinimal ? 2.5 : undefined}
@@ -538,7 +566,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 height={baseHeight + 6}
                 rx={12}
                 fill="none"
-                stroke="#0E62C6"
+                stroke={palette.selectionStroke}
                 strokeWidth={2 / scale}
                 strokeDasharray="6 4"
                 pointerEvents="none"
@@ -596,7 +624,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={baseWidth}
                   height={baseHeight}
                   rx={10}
-                  fill="rgba(15, 23, 42, 0.1)"
+                  fill={palette.widgetCardShadow}
                 />
                 <rect
                   x={0}
@@ -615,7 +643,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={baseWidth}
                   height={baseHeight}
                   rx={10}
-                  fill="rgba(15, 23, 42, 0.06)"
+                  fill={palette.widgetCardShadow}
                 />
                 <rect
                   x={0}
@@ -623,8 +651,8 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={baseWidth}
                   height={baseHeight}
                   rx={10}
-                  fill="rgba(255, 255, 255, 0.96)"
-                  stroke="#CBD5E1"
+                  fill={palette.widgetCardBg}
+                  stroke={palette.widgetCardBorder}
                   strokeWidth={1.2}
                 />
                 <rect
@@ -664,7 +692,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
               fontSize={20}
               fontWeight={800}
               letterSpacing={0.4}
-              fill={isAccent ? accentTextColor : '#0F172A'}
+              fill={isAccent ? accentTextColor : palette.widgetTitleText}
               paintOrder={isMinimal ? 'stroke fill' : undefined}
               stroke={isMinimal ? settings.backgroundColor : undefined}
               strokeWidth={isMinimal ? 4 : undefined}
@@ -680,7 +708,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 fontSize={11.5}
                 fontWeight={600}
                 letterSpacing={0.5}
-                fill={isAccent ? accentMutedColor : '#475569'}
+                fill={isAccent ? accentMutedColor : palette.widgetSecondaryText}
                 paintOrder={isMinimal ? 'stroke fill' : undefined}
                 stroke={isMinimal ? settings.backgroundColor : undefined}
                 strokeWidth={isMinimal ? 3 : undefined}
@@ -696,7 +724,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 fontFamily={FONT_MONO}
                 fontSize={9.5}
                 fontWeight={500}
-                fill={isAccent ? accentMutedColor : '#64748B'}
+                fill={isAccent ? accentMutedColor : palette.widgetMutedText}
                 paintOrder={isMinimal ? 'stroke fill' : undefined}
                 stroke={isMinimal ? settings.backgroundColor : undefined}
                 strokeWidth={isMinimal ? 2.5 : undefined}
@@ -714,7 +742,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 height={baseHeight + 6}
                 rx={12}
                 fill="none"
-                stroke="#0E62C6"
+                stroke={palette.selectionStroke}
                 strokeWidth={2 / scale}
                 strokeDasharray="6 4"
                 pointerEvents="none"
@@ -765,7 +793,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={size}
                   height={size}
                   rx={12}
-                  fill="rgba(15, 23, 42, 0.06)"
+                  fill={palette.widgetCardShadow}
                 />
                 <rect
                   x={0}
@@ -773,8 +801,8 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                   width={size}
                   height={size}
                   rx={12}
-                  fill="rgba(255, 255, 255, 0.96)"
-                  stroke="#CBD5E1"
+                  fill={palette.widgetCardBg}
+                  stroke={palette.widgetCardBorder}
                   strokeWidth={1.2}
                 />
               </>
@@ -797,21 +825,21 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     cy={cy + 3}
                     r={18}
                     fill="none"
-                    stroke="#CBD5E1"
+                    stroke={palette.compassRing}
                     strokeWidth={1.2}
                   />
                   {/* 北向尖針（左實右空經典地鐵指北針） */}
                   <polygon
                     points={`${cx},${cy - 13} ${cx - 7.5},${cy + 14} ${cx},${cy + 8.5}`}
-                    fill="#0F172A"
-                    stroke="#0F172A"
+                    fill={palette.compassPrimaryFill}
+                    stroke={palette.compassPrimaryFill}
                     strokeWidth={1.2}
                     strokeLinejoin="round"
                   />
                   <polygon
                     points={`${cx},${cy - 13} ${cx + 7.5},${cy + 14} ${cx},${cy + 8.5}`}
-                    fill="#FFFFFF"
-                    stroke="#0F172A"
+                    fill={palette.stationNeutralFill}
+                    stroke={palette.compassPrimaryFill}
                     strokeWidth={1.2}
                     strokeLinejoin="round"
                   />
@@ -822,7 +850,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontFamily={FONT_MONO}
                     fontSize={10.5}
                     fontWeight={800}
-                    fill="#0F172A"
+                    fill={palette.compassPrimaryFill}
                   >
                     N
                   </text>
@@ -836,14 +864,14 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     y1={cy + 16}
                     x2={cx}
                     y2={cy - 9}
-                    stroke="#0F172A"
+                    stroke={palette.compassPrimaryFill}
                     strokeWidth={2.4}
                     strokeLinecap="round"
                   />
                   <polyline
                     points={`${cx - 8},${cy - 1} ${cx},${cy - 10} ${cx + 8},${cy - 1}`}
                     fill="none"
-                    stroke="#0F172A"
+                    stroke={palette.compassPrimaryFill}
                     strokeWidth={2.4}
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -855,7 +883,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontFamily={FONT_MONO}
                     fontSize={11}
                     fontWeight={800}
-                    fill="#0F172A"
+                    fill={palette.compassPrimaryFill}
                   >
                     N
                   </text>
@@ -869,36 +897,43 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     cy={cy}
                     r={18}
                     fill="none"
-                    stroke="#94A3B8"
+                    stroke={palette.widgetMutedText}
                     strokeWidth={1.2}
                   />
                   {/* 東西南副針 */}
                   <polygon
                     points={`${cx},${cy + 16} ${cx - 3.6},${cy} ${cx + 3.6},${cy}`}
-                    fill="#CBD5E1"
-                    stroke="#475569"
+                    fill={palette.compassSecondaryFill}
+                    stroke={palette.compassSecondaryStroke}
                     strokeWidth={0.9}
                   />
                   <polygon
                     points={`${cx - 16},${cy} ${cx},${cy - 3.6} ${cx},${cy + 3.6}`}
-                    fill="#E2E8F0"
-                    stroke="#475569"
+                    fill={palette.compassTertiaryFill}
+                    stroke={palette.compassSecondaryStroke}
                     strokeWidth={0.9}
                   />
                   <polygon
                     points={`${cx + 16},${cy} ${cx},${cy - 3.6} ${cx},${cy + 3.6}`}
-                    fill="#E2E8F0"
-                    stroke="#475569"
+                    fill={palette.compassTertiaryFill}
+                    stroke={palette.compassSecondaryStroke}
                     strokeWidth={0.9}
                   />
                   {/* 北向主針 */}
                   <polygon
                     points={`${cx},${cy - 16} ${cx - 4.2},${cy} ${cx + 4.2},${cy}`}
-                    fill="#0F172A"
-                    stroke="#0F172A"
+                    fill={palette.compassPrimaryFill}
+                    stroke={palette.compassPrimaryFill}
                     strokeWidth={1}
                   />
-                  <circle cx={cx} cy={cy} r={2.2} fill="#FFFFFF" stroke="#0F172A" strokeWidth={1} />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={2.2}
+                    fill={palette.stationNeutralFill}
+                    stroke={palette.compassPrimaryFill}
+                    strokeWidth={1}
+                  />
                   <text
                     x={cx}
                     y={cy - 19.5}
@@ -906,7 +941,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                     fontFamily={FONT_MONO}
                     fontSize={9.5}
                     fontWeight={800}
-                    fill="#0F172A"
+                    fill={palette.compassPrimaryFill}
                   >
                     N
                   </text>
@@ -923,7 +958,7 @@ export const WidgetsLayer: React.FC<WidgetsLayerProps> = ({
                 height={size + 6}
                 rx={14}
                 fill="none"
-                stroke="#0E62C6"
+                stroke={palette.selectionStroke}
                 strokeWidth={2 / scale}
                 strokeDasharray="6 4"
                 pointerEvents="none"

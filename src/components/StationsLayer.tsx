@@ -5,7 +5,7 @@ import type {
   Station,
   StationGroup,
 } from '../types/map';
-import { GRID_UNIT } from '../utils/grid';
+import { CANVAS_BG_LIGHT, getCanvasPalette, GRID_UNIT } from '../utils/grid';
 import {
   buildUnionOutlineEdges,
   computePillGeometry,
@@ -28,6 +28,7 @@ interface StationsLayerProps {
   stationGroups: Record<string, StationGroup>;
   paths: Record<string, RailPath>;
   lines: Record<string, RailLine>;
+  backgroundColor?: string;
   selectedStationIds: string[];
   selectedGroupIds: string[];
   /** 多選候選高亮風格：預設選取藍、合併藍綠、轉乘紫 */
@@ -95,9 +96,18 @@ function renderSplitBadgeBox(
     outerBorder: number;
     dividerWidth: number;
     compact?: boolean;
+    dividerColor?: string;
   }
 ) {
-  const { width, height, rx, outerBorder, dividerWidth, compact = false } = options;
+  const {
+    width,
+    height,
+    rx,
+    outerBorder,
+    dividerWidth,
+    compact = false,
+    dividerColor = '#FFFFFF',
+  } = options;
   const x0 = -width / 2;
   const y0 = -height / 2;
 
@@ -162,7 +172,7 @@ function renderSplitBadgeBox(
           height={height}
           rx={rx}
           fill={item.color}
-          stroke={outerBorder > 0 ? '#FFFFFF' : 'none'}
+          stroke={outerBorder > 0 ? dividerColor : 'none'}
           strokeWidth={outerBorder}
         />
         {renderCellText(code, 0, 0, item.color, fs)}
@@ -170,7 +180,7 @@ function renderSplitBadgeBox(
     );
   }
 
-  // 外層純白底襯，提供俐落白邊且不擠壓內部分割色塊空間
+  // 外層底襯，提供俐落邊緣且不擠壓內部分割色塊空間
   const backing =
     outerBorder > 0 ? (
       <rect
@@ -179,7 +189,7 @@ function renderSplitBadgeBox(
         width={width + outerBorder * 1.4}
         height={height + outerBorder * 1.4}
         rx={rx + outerBorder * 0.6}
-        fill="#FFFFFF"
+        fill={dividerColor}
       />
     ) : null;
 
@@ -206,7 +216,7 @@ function renderSplitBadgeBox(
           y1={0}
           x2={x0 + width}
           y2={0}
-          stroke="#FFFFFF"
+          stroke={dividerColor}
           strokeWidth={dividerWidth}
         />
         {renderCellText(
@@ -253,7 +263,7 @@ function renderSplitBadgeBox(
           y1={y1}
           x2={x0 + width}
           y2={y1}
-          stroke="#FFFFFF"
+          stroke={dividerColor}
           strokeWidth={dividerWidth}
         />
         <line
@@ -261,7 +271,7 @@ function renderSplitBadgeBox(
           y1={y2}
           x2={x0 + width}
           y2={y2}
-          stroke="#FFFFFF"
+          stroke={dividerColor}
           strokeWidth={dividerWidth}
         />
         {renderCellText(
@@ -336,7 +346,7 @@ function renderSplitBadgeBox(
         y1={0}
         x2={x0 + width}
         y2={0}
-        stroke="#FFFFFF"
+        stroke={dividerColor}
         strokeWidth={dividerWidth}
       />
       <line
@@ -344,7 +354,7 @@ function renderSplitBadgeBox(
         y1={y0}
         x2={0}
         y2={y0 + height}
-        stroke="#FFFFFF"
+        stroke={dividerColor}
         strokeWidth={dividerWidth}
       />
       {cells.map((cell) => {
@@ -369,18 +379,23 @@ function renderSplitBadgeBox(
 export const StationSymbol: React.FC<{
   station: Station;
   passingLines: RailLine[];
+  backgroundColor?: string;
   isSelected?: boolean;
   selectionHighlightKind?: 'select' | 'merge' | 'transfer';
   isEraseHover?: boolean;
 }> = ({
   station,
   passingLines,
+  backgroundColor = CANVAS_BG_LIGHT,
   isSelected,
   selectionHighlightKind = 'select',
   isEraseHover,
 }) => {
+  const palette = getCanvasPalette(backgroundColor);
+  const neutralStroke = palette.stationNeutralStroke;
+  const neutralFill = palette.stationNeutralFill;
   const orderedLines = sortStationPassingLines(station, passingLines);
-  const primaryColor = orderedLines[0]?.color ?? '#1E293B';
+  const primaryColor = orderedLines[0]?.color ?? palette.stationStandaloneBadgeFill;
   const secondaryColor = orderedLines[1]?.color ?? null;
   const isInterchange = orderedLines.length >= 2;
   const isTerminus = station.role === 'terminus';
@@ -396,36 +411,36 @@ export const StationSymbol: React.FC<{
             {isInterchange && (
               <circle
                 r={outerR + 3}
-                fill="#FFFFFF"
-                stroke="#0F172A"
+                fill={neutralFill}
+                stroke={neutralStroke}
                 strokeWidth={2.4}
               />
             )}
             <circle
               r={outerR}
-              fill="#FFFFFF"
-              stroke="#0F172A"
+              fill={neutralFill}
+              stroke={neutralStroke}
               strokeWidth={isTerminus ? 3.4 : 2.8}
             />
           </>
         );
 
       case 'interchange-ring': {
-        // 純中性黑白雙環轉乘站：完全不受經過線路顏色或圖層順序影響
+        // 純中性雙環轉乘站：完全不受經過線路顏色或圖層順序影響，並依畫布明暗自動保持高對比
         const ringR = isTerminus ? outerR + 2.4 : outerR + 2.0;
         return (
           <>
-            <circle r={ringR + 2.6} fill="#FFFFFF" />
+            <circle r={ringR + 2.6} fill={backgroundColor} />
             <circle
               r={ringR}
-              fill="#FFFFFF"
-              stroke="#0F172A"
+              fill={neutralFill}
+              stroke={neutralStroke}
               strokeWidth={isTerminus ? 3.4 : 3.0}
             />
             <circle
               r={ringR * 0.48}
-              fill="#FFFFFF"
-              stroke="#0F172A"
+              fill={neutralFill}
+              stroke={neutralStroke}
               strokeWidth={isTerminus ? 2.8 : 2.5}
             />
           </>
@@ -438,14 +453,14 @@ export const StationSymbol: React.FC<{
             {isInterchange && (
               <circle
                 r={outerR + 3.2}
-                fill="#FFFFFF"
-                stroke="#0F172A"
+                fill={neutralFill}
+                stroke={neutralStroke}
                 strokeWidth={2.2}
               />
             )}
             <circle
               r={outerR}
-              fill="#FFFFFF"
+              fill={neutralFill}
               stroke={primaryColor}
               strokeWidth={isTerminus ? 4.2 : 3.5}
             />
@@ -461,14 +476,14 @@ export const StationSymbol: React.FC<{
             <circle
               r={outerR}
               fill={primaryColor}
-              stroke="#FFFFFF"
+              stroke={palette.stationBadgeDivider}
               strokeWidth={2.4}
             />
             {isInterchange && (
               <circle
                 r={outerR * 0.42}
-                fill="#FFFFFF"
-                stroke={secondaryColor ?? '#0F172A'}
+                fill={neutralFill}
+                stroke={secondaryColor ?? neutralStroke}
                 strokeWidth={1.6}
               />
             )}
@@ -485,8 +500,8 @@ export const StationSymbol: React.FC<{
               width={size}
               height={size}
               rx={6}
-              fill="#FFFFFF"
-              stroke={isInterchange ? '#0F172A' : primaryColor}
+              fill={neutralFill}
+              stroke={isInterchange ? neutralStroke : primaryColor}
               strokeWidth={3}
             />
             {isInterchange && (
@@ -516,7 +531,7 @@ export const StationSymbol: React.FC<{
                 {
                   key: 'standalone',
                   code: (station.badgeCode.trim() || 'ST').toUpperCase(),
-                  color: '#1E293B',
+                  color: palette.stationStandaloneBadgeFill,
                 },
               ];
 
@@ -542,6 +557,7 @@ export const StationSymbol: React.FC<{
           rx: count <= 1 ? 7 : 6.5,
           outerBorder: 2,
           dividerWidth: count === 2 ? 1.5 : 1.2,
+          dividerColor: palette.stationBadgeDivider,
         });
       }
 
@@ -550,14 +566,14 @@ export const StationSymbol: React.FC<{
           <>
             <circle
               r={outerR + 2}
-              fill="#FFFFFF"
+              fill={neutralFill}
               stroke={primaryColor}
               strokeWidth={2.8}
             />
             <circle
               r={outerR * 0.56}
-              fill="#FFFFFF"
-              stroke={secondaryColor ?? '#0F172A'}
+              fill={neutralFill}
+              stroke={secondaryColor ?? neutralStroke}
               strokeWidth={2.2}
             />
           </>
@@ -567,7 +583,7 @@ export const StationSymbol: React.FC<{
         return (
           <circle
             r={GRID_UNIT * 0.28}
-            fill="#FFFFFF"
+            fill={neutralFill}
             stroke={primaryColor}
             strokeWidth={2.6}
           />
@@ -580,7 +596,7 @@ export const StationSymbol: React.FC<{
       ? '#0D9488'
       : selectionHighlightKind === 'transfer'
         ? '#7C3AED'
-        : '#0E62C6';
+        : palette.selectionStroke;
   const highlightFill =
     selectionHighlightKind === 'merge'
       ? 'rgba(20, 184, 166, 0.22)'
@@ -626,6 +642,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
   stationGroups,
   paths,
   lines,
+  backgroundColor = CANVAS_BG_LIGHT,
   selectedStationIds,
   selectedGroupIds,
   selectionHighlightKind = 'select',
@@ -635,6 +652,10 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
   onGroupPointerDown,
   onStationHover,
 }) => {
+  const palette = useMemo(
+    () => getCanvasPalette(backgroundColor),
+    [backgroundColor]
+  );
   const selectedStationSet = useMemo(
     () => new Set(selectedStationIds),
     [selectedStationIds]
@@ -668,7 +689,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
       ? '#0D9488'
       : selectionHighlightKind === 'transfer'
         ? '#7C3AED'
-        : '#0E62C6';
+        : palette.selectionStroke;
   const groupHighlightFill =
     selectionHighlightKind === 'merge'
       ? 'rgba(20, 184, 166, 0.16)'
@@ -707,6 +728,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
             <StationSymbol
               station={st}
               passingLines={passingLines}
+              backgroundColor={backgroundColor}
               isSelected={isSelected}
               selectionHighlightKind={selectionHighlightKind}
               isEraseHover={isEraseHover}
@@ -743,6 +765,19 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               maxY: bounds.maxY * GRID_UNIT + halfOuter,
             }
           : null;
+
+        // 預設黑白合併站膠囊於深色畫布自動反轉高對比（自訂彩色原樣保留）
+        const isDefaultNeutralGroup =
+          group.fillColor.trim().toUpperCase() === '#FFFFFF' &&
+          ['#0F172A', '#111827', '#1E293B', '#334155'].includes(
+            group.borderColor.trim().toUpperCase()
+          );
+        const effectiveGroupFill =
+          palette.isDark && isDefaultNeutralGroup ? '#1E293B' : group.fillColor;
+        const effectiveGroupBorder =
+          palette.isDark && isDefaultNeutralGroup ? '#F1F5F9' : group.borderColor;
+        const innerDividerColor =
+          palette.isDark && isDefaultNeutralGroup ? '#1E293B' : '#FFFFFF';
 
         return (
           <g
@@ -829,8 +864,8 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                   width={pill.rectWidth}
                   height={pill.rectHeight}
                   rx={pill.rx}
-                  fill={group.fillColor}
-                  stroke={group.borderColor}
+                  fill={effectiveGroupFill}
+                  stroke={effectiveGroupBorder}
                   strokeWidth={GROUP_BORDER_WIDTH}
                 />
               </g>
@@ -845,7 +880,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                       y1={members[i].y * GRID_UNIT}
                       x2={members[j].x * GRID_UNIT}
                       y2={members[j].y * GRID_UNIT}
-                      stroke={group.borderColor}
+                      stroke={effectiveGroupBorder}
                       strokeWidth={GROUP_OUTER_DIAMETER}
                       strokeLinecap="round"
                     />
@@ -856,7 +891,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                       cx={st.x * GRID_UNIT}
                       cy={st.y * GRID_UNIT}
                       r={GROUP_OUTER_DIAMETER / 2}
-                      fill={group.borderColor}
+                      fill={effectiveGroupBorder}
                     />
                   ))}
                 </g>
@@ -870,7 +905,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                       y1={members[i].y * GRID_UNIT}
                       x2={members[j].x * GRID_UNIT}
                       y2={members[j].y * GRID_UNIT}
-                      stroke={group.fillColor}
+                      stroke={effectiveGroupFill}
                       strokeWidth={GROUP_INNER_DIAMETER}
                       strokeLinecap="round"
                     />
@@ -881,7 +916,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                       cx={st.x * GRID_UNIT}
                       cy={st.y * GRID_UNIT}
                       r={GROUP_INNER_DIAMETER / 2}
-                      fill={group.fillColor}
+                      fill={effectiveGroupFill}
                     />
                   ))}
                 </g>
@@ -910,13 +945,13 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                           <circle
                             r={7.5}
                             fill={primaryColor}
-                            stroke="#FFFFFF"
+                            stroke={innerDividerColor}
                             strokeWidth={1.2}
                           />
                           <circle
                             r={3.8}
                             fill={secondaryColor}
-                            stroke="#FFFFFF"
+                            stroke={innerDividerColor}
                             strokeWidth={1}
                           />
                         </>
@@ -957,6 +992,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                       outerBorder: 0,
                       dividerWidth: 1,
                       compact: true,
+                      dividerColor: innerDividerColor,
                     })}
                   </g>
                 );

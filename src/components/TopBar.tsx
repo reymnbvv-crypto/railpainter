@@ -9,8 +9,10 @@ import {
   Grip,
   HelpCircle,
   Magnet,
+  Moon,
   Redo2,
   Save,
+  Sun,
   Undo2,
   ZoomIn,
   ZoomOut,
@@ -41,6 +43,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const {
     state,
+    resolvedUiTheme,
+    toggleUiTheme,
     effectiveSnapStep,
     canUndo,
     canRedo,
@@ -283,6 +287,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         <div className="toolbar-divider" />
+
+        <button
+          id="btn-toggle-ui-theme"
+          type="button"
+          className={`icon-btn ${resolvedUiTheme === 'dark' ? 'is-active' : ''}`}
+          onClick={toggleUiTheme}
+          title={
+            resolvedUiTheme === 'dark'
+              ? '切換介面淺色模式（不影響畫布底色）'
+              : '切換介面深色模式（不影響畫布底色）'
+          }
+          aria-label={
+            resolvedUiTheme === 'dark' ? '切換介面淺色模式' : '切換介面深色模式'
+          }
+        >
+          {resolvedUiTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
 
         <button
           id="btn-open-help"

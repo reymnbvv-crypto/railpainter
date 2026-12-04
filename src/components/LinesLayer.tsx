@@ -4,7 +4,7 @@ import type {
   CrossingRenderPlan,
   FlatOverpassPatch,
 } from '../utils/crossingGeometry';
-import { GRID_UNIT } from '../utils/grid';
+import { getCanvasPalette, GRID_UNIT } from '../utils/grid';
 import {
   compileLinePaths,
   type CompiledOverrideSegment,
@@ -136,6 +136,7 @@ const SegmentOverrideStroke: React.FC<{
       )}
       {style === 'hollow' && (() => {
         const innerPx = Math.max(4, strokePx * 0.54);
+        const hollowCore = getCanvasPalette(backgroundColor).hollowInnerFill;
         return (
           <>
             <path
@@ -152,13 +153,13 @@ const SegmentOverrideStroke: React.FC<{
             <path
               d={d}
               fill="none"
-              stroke="#FFFFFF"
+              stroke={hollowCore}
               strokeWidth={innerPx}
               strokeLinejoin="round"
               strokeLinecap="butt"
               pointerEvents="none"
             />
-            {renderEndCaps(innerPx / 2, '#FFFFFF')}
+            {renderEndCaps(innerPx / 2, hollowCore)}
           </>
         );
       })()}
@@ -223,6 +224,7 @@ const SingleLineGroup: React.FC<{
 }) => {
   const strokePx = line.width * GRID_UNIT;
   const haloPx = strokePx + Math.max(7, strokePx * 0.34);
+  const canvasPalette = getCanvasPalette(backgroundColor);
 
   const renderFreeCaps = (keyPrefix: string, radius: number, fill: string) =>
     compiledList.map((geo) => (
@@ -312,7 +314,7 @@ const SingleLineGroup: React.FC<{
               data-export-exclude="true"
               d={g.fullD}
               fill="none"
-              stroke="#0E62C6"
+              stroke={canvasPalette.selectionStroke}
               strokeWidth={2.2}
               strokeDasharray="6 4"
               pointerEvents="none"
@@ -374,9 +376,10 @@ const SingleLineGroup: React.FC<{
     );
   }
 
-  // 3) 空心雙線（白底彩色雙邊框，同路線分層合繪使分岔內部白心無縫連通）
+  // 3) 空心雙線（畫布底色內心＋彩色雙邊框，同路線分層合繪使分岔內部無縫連通）
   if (line.style === 'hollow') {
     const innerPx = Math.max(4, strokePx * 0.54);
+    const hollowCore = canvasPalette.hollowInnerFill;
     return (
       <g data-line-id={line.id}>
         {line.bridgeHalo &&
@@ -396,11 +399,11 @@ const SingleLineGroup: React.FC<{
         )}
         {renderFreeCaps('hollow-outer-cap', strokePx / 2, line.color)}
         {renderStrokeList('hollow-inner', true, {
-          stroke: '#FFFFFF',
+          stroke: hollowCore,
           strokeWidth: innerPx,
           pointerEvents: 'none',
         })}
-        {renderFreeCaps('hollow-inner-cap', innerPx / 2, '#FFFFFF')}
+        {renderFreeCaps('hollow-inner-cap', innerPx / 2, hollowCore)}
         {renderOverrides()}
         {renderSelectionOutline()}
       </g>
@@ -447,9 +450,10 @@ const SingleLineGroup: React.FC<{
 };
 
 /** 渲染平交反轉過橋之局部上層路線補丁（純向量，尊重單點自訂高低順序） */
-const FlatOverpassPatchStroke: React.FC<{ patch: FlatOverpassPatch }> = ({
-  patch,
-}) => {
+const FlatOverpassPatchStroke: React.FC<{
+  patch: FlatOverpassPatch;
+  backgroundColor: string;
+}> = ({ patch, backgroundColor }) => {
   const { line, override, d } = patch;
   if (!d) return null;
   const style = override?.style ?? line.style;
@@ -487,6 +491,7 @@ const FlatOverpassPatchStroke: React.FC<{ patch: FlatOverpassPatch }> = ({
   }
   if (style === 'hollow') {
     const innerPx = Math.max(4, strokePx * 0.54);
+    const hollowCore = getCanvasPalette(backgroundColor).hollowInnerFill;
     return (
       <g>
         <path
@@ -500,7 +505,7 @@ const FlatOverpassPatchStroke: React.FC<{ patch: FlatOverpassPatch }> = ({
         <path
           d={d}
           fill="none"
-          stroke="#FFFFFF"
+          stroke={hollowCore}
           strokeWidth={innerPx}
           strokeLinejoin="round"
           strokeLinecap="butt"
@@ -599,6 +604,7 @@ export const LinesLayer: React.FC<LinesLayerProps> = ({
             <FlatOverpassPatchStroke
               key={`flat-${patch.crossingKey}-${idx}`}
               patch={patch}
+              backgroundColor={settings.backgroundColor}
             />
           ))}
           {bridgeWings.map((wing) => (

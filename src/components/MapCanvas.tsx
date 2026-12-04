@@ -27,6 +27,7 @@ import {
 } from '../utils/crossingGeometry';
 import {
   clientOffsetToGrid,
+  getCanvasPalette,
   GRID_UNIT,
   gridToWorld,
   snapPoint,
@@ -1951,6 +1952,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     defaultAnnotationRotation,
   ]);
 
+  const canvasPalette = useMemo(
+    () => getCanvasPalette(settings.backgroundColor),
+    [settings.backgroundColor]
+  );
+
   const cursorClass = isPanning
     ? 'cursor-panning'
     : spacePressed
@@ -1988,7 +1994,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <path
               d={`M ${minorStepPx} 0 L 0 0 0 ${minorStepPx}`}
               fill="none"
-              stroke="rgba(148, 163, 184, 0.28)"
+              stroke={canvasPalette.gridMinorLine}
               strokeWidth="1"
             />
           </pattern>
@@ -2005,7 +2011,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <path
               d={`M ${majorStepPx} 0 L 0 0 0 ${majorStepPx}`}
               fill="none"
-              stroke="rgba(100, 116, 139, 0.34)"
+              stroke={canvasPalette.gridMajorLine}
               strokeWidth="1"
             />
           </pattern>
@@ -2019,14 +2025,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               viewport.offsetY % minorStepPx
             })`}
           >
-            <circle cx="0" cy="0" r="1.35" fill="rgba(100, 116, 139, 0.42)" />
-            <circle cx={minorStepPx} cy="0" r="1.35" fill="rgba(100, 116, 139, 0.42)" />
-            <circle cx="0" cy={minorStepPx} r="1.35" fill="rgba(100, 116, 139, 0.42)" />
+            <circle cx="0" cy="0" r="1.35" fill={canvasPalette.gridDot} />
+            <circle cx={minorStepPx} cy="0" r="1.35" fill={canvasPalette.gridDot} />
+            <circle cx="0" cy={minorStepPx} r="1.35" fill={canvasPalette.gridDot} />
             <circle
               cx={minorStepPx}
               cy={minorStepPx}
               r="1.35"
-              fill="rgba(100, 116, 139, 0.42)"
+              fill={canvasPalette.gridDot}
             />
           </pattern>
 
@@ -2043,21 +2049,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               cx={minorStepPx / 2}
               cy={minorStepPx / 2}
               r="1.15"
-              fill="rgba(217, 119, 6, 0.42)"
+              fill={canvasPalette.gridHalfDotMajor}
             />
-            <circle cx={minorStepPx / 2} cy="0" r="1" fill="rgba(217, 119, 6, 0.34)" />
+            <circle cx={minorStepPx / 2} cy="0" r="1" fill={canvasPalette.gridHalfDotMinor} />
             <circle
               cx={minorStepPx / 2}
               cy={minorStepPx}
               r="1"
-              fill="rgba(217, 119, 6, 0.34)"
+              fill={canvasPalette.gridHalfDotMinor}
             />
-            <circle cx="0" cy={minorStepPx / 2} r="1" fill="rgba(217, 119, 6, 0.34)" />
+            <circle cx="0" cy={minorStepPx / 2} r="1" fill={canvasPalette.gridHalfDotMinor} />
             <circle
               cx={minorStepPx}
               cy={minorStepPx / 2}
               r="1"
-              fill="rgba(217, 119, 6, 0.34)"
+              fill={canvasPalette.gridHalfDotMinor}
             />
           </pattern>
         </defs>
@@ -2090,7 +2096,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 y1={0}
                 x2={12}
                 y2={0}
-                stroke="#64748B"
+                stroke={canvasPalette.originMarker}
                 strokeWidth={1.2 / viewport.zoom}
               />
               <line
@@ -2098,7 +2104,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 y1={-12}
                 x2={0}
                 y2={12}
-                stroke="#64748B"
+                stroke={canvasPalette.originMarker}
                 strokeWidth={1.2 / viewport.zoom}
               />
               <text
@@ -2106,7 +2112,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 y={-5 / viewport.zoom}
                 fontSize={10 / viewport.zoom}
                 fontFamily="JetBrains Mono, monospace"
-                fill="#64748B"
+                fill={canvasPalette.originMarker}
               >
                 0,0
               </text>
@@ -2198,6 +2204,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             stationGroups={stationGroups}
             paths={paths}
             lines={lines}
+            backgroundColor={settings.backgroundColor}
             selectedStationIds={selection.stationIds}
             selectedGroupIds={selection.groupIds}
             selectionHighlightKind={
@@ -2655,6 +2662,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 <StationSymbol
                   station={previewStation}
                   passingLines={stationSnapPreview.passingLines}
+                  backgroundColor={settings.backgroundColor}
                 />
               </g>
             )}

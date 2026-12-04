@@ -631,8 +631,36 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
   }
 }
 
+export type UiThemeMode = 'light' | 'dark' | 'system';
+
+const UI_THEME_STORAGE_KEY = 'railpainter_ui_theme_v1';
+
+function loadStoredUiTheme(): UiThemeMode {
+  try {
+    const raw = window.localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  } catch {
+    // 略過儲存權限限制
+  }
+  return 'light';
+}
+
+function getSystemPrefersDark(): boolean {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  } catch {
+    return false;
+  }
+}
+
 export interface EditorContextValue {
   state: EditorState;
+  /** 編輯器介面主題偏好（淺色／深色／跟隨系統），獨立於畫布背景色 */
+  uiTheme: UiThemeMode;
+  /** 實際套用於介面的深淺狀態 */
+  resolvedUiTheme: 'light' | 'dark';
+  setUiTheme: (mode: UiThemeMode) => void;
+  toggleUiTheme: () => void;
   /** 結合工具列設定與 Alt 快捷鍵後的實際吸附步進 */
   effectiveSnapStep: GridSnapStep;
   canUndo: boolean;
@@ -821,10 +849,49 @@ const EditorContext = createContext<EditorContextValue | null>(null);
 export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, dispatch] = useReducer(editorReducer, undefined, createInitialState);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [uiTheme, setUiThemeState] = useState<UiThemeMode>(loadStoredUiTheme);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(
+    getSystemPrefersDark
+  );
   const isFirstMountRef = useRef(true);
   const latestProjectRef = useRef(state.project);
   const hasPendingSaveRef = useRef(false);
   latestProjectRef.current = state.project;
+
+  const resolvedUiTheme: 'light' | 'dark' =
+    uiTheme === 'system' ? (systemPrefersDark ? 'dark' : 'light') : uiTheme;
+
+  // 監聽作業系統深色偏好變更（當使用者選擇「跟隨系統」時即時更新）
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      setSystemPrefersDark(e.matches);
+    };
+    setSystemPrefersDark(mql.matches);
+    mql.addEventListener('change', handleChange);
+    return () => mql.removeEventListener('change', handleChange);
+  }, []);
+
+  // 同步介面深淺模式至根節點 data-ui-theme 並持久化至 localStorage
+  useEffect(() => {
+    document.documentElement.dataset.uiTheme = resolvedUiTheme;
+    document.documentElement.style.colorScheme = resolvedUiTheme;
+  }, [resolvedUiTheme]);
+
+  const setUiTheme = useCallback((mode: UiThemeMode) => {
+    setUiThemeState(mode);
+    try {
+      window.localStorage.setItem(UI_THEME_STORAGE_KEY, mode);
+    } catch {
+      // 略過儲存權限限制
+    }
+  }, []);
+
+  const toggleUiTheme = useCallback(() => {
+    const next: UiThemeMode = resolvedUiTheme === 'dark' ? 'light' : 'dark';
+    setUiTheme(next);
+  }, [resolvedUiTheme, setUiTheme]);
 
   // 防抖 600ms 自動暫存至 localStorage，並於關閉頁面前補存未寫入變更
   useEffect(() => {
@@ -2338,6 +2405,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const value = useMemo<EditorContextValue>(
     () => ({
       state,
+      uiTheme,
+      resolvedUiTheme,
+      setUiTheme,
+      toggleUiTheme,
       effectiveSnapStep,
       canUndo: state.past.length > 0,
       canRedo: state.future.length > 0,
@@ -2429,6 +2500,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }),
     [
       state,
+      uiTheme,
+      resolvedUiTheme,
+      setUiTheme,
+      toggleUiTheme,
       effectiveSnapStep,
       commitProject,
       setProjectSilent,
