@@ -22,6 +22,11 @@ import {
   getBackdropPreset,
 } from '../utils/backdropGeometry';
 import {
+  compileCompositePreviewLanes,
+  getPathEffectiveWidthGrid,
+  isCompositePath,
+} from '../utils/compositeGeometry';
+import {
   buildCrossingRenderPlan,
   detectNonStationCrossings,
 } from '../utils/crossingGeometry';
@@ -49,6 +54,7 @@ import {
   applyInsertPathVertex,
   applyMovePathVertex,
   applySlidePathSegment,
+  findSmartAlignmentForCompositePath,
 } from '../utils/pathMutations';
 import {
   findNearestGridPointOnLines,
@@ -75,6 +81,7 @@ interface MapCanvasProps {
 const TOOL_LABELS: Record<string, string> = {
   select: '選取與局部修改',
   'draw-line': '拉線工具',
+  composite: '共線工具',
   station: '放置車站',
   crossing: '立體交叉高低',
   backdrop: '水域與地理底圖',
@@ -178,6 +185,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setProjectSilent,
     pushHistorySnapshot,
     commitDrawnPath,
+    commitCompositeDrawnPath,
+    splitSpanAndOpenComposite,
+    openCompositeTuningForTemplate,
+    stopDrawingWithCompositeTemplate,
     deletePathVertex,
     erasePathSegment,
     placeStation,
@@ -202,6 +213,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     viewport,
     activeTool,
     activeLineId,
+    drawingCompositeTemplateId,
     defaultStationStyle,
     defaultBackdropKind,
     defaultBackdropPreset,
@@ -225,6 +237,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     compositeTemplates,
   } = state.project;
   const activeLine = lines[activeLineId];
+  const drawingCompositeTemplate =
+    drawingCompositeTemplateId
+      ? compositeTemplates?.[drawingCompositeTemplateId] ?? null
+      : null;
 
   // 即時偵測所有無車站之路線交會點並建立純向量切段與高架橋翼線計畫
   const detectedCrossings = useMemo(
@@ -294,6 +310,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   // 「站間線路刪除工具 (X)」懸停區間預覽
   const [spanHover, setSpanHover] = useState<StationSpanHit | null>(null);
 
+  // 「共線工具 (C)」懸停站間區段／既有共線預覽
+  const [compositeHover, setCompositeHover] = useState<{
+    span: StationSpanHit;
+    isAlreadyComposite: boolean;
+    wholePath: boolean;
+  } | null>(null);
+
   // 矩形框選狀態（供合併車站 M、轉乘框 T 與選取 V 拖曳框選多站使用）
   const [marqueeBox, setMarqueeBox] = useState<{
     start: GridPoint;
@@ -306,7 +329,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     moved: boolean;
   } | null>(null);
 
-  // 切換工具、作用中路線或底圖形狀種類時重置各工具暫態預覽
+  // 切換工具、作用中路線、共線模板或底圖形狀種類時重置各工具暫態預覽
   useEffect(() => {
     setDraftPoints([]);
     setFlipBend(false);
@@ -319,9 +342,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setHoveredEraseAnnotationId(null);
     setStationSnapPreview(null);
     setSpanHover(null);
+    setCompositeHover(null);
     setMarqueeBox(null);
     marqueeRef.current = null;
-  }, [activeTool, activeLineId, defaultBackdropKind]);
+  }, [activeTool, activeLineId, drawingCompositeTemplateId, defaultBackdropKind]);
 
   // 地理浮水印與文字標註工具 (A) 快捷鍵：Tab / F 快速循環切換 8 方位旋轉角度貼合河道
   useEffect(() => {
@@ -373,12 +397,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return () => el.removeEventListener('wheel', handleWheel);
   }, [canvasContainerRef, viewport.zoom, zoomAt]);
 
-  // 拉線與水域底圖繪製專屬快捷鍵（Tab / F 翻轉折彎、Backspace 退一點、Enter 完成、Esc 取消）
+  // 拉線與水域底圖繪製專屬快捷鍵（Tab / F 翻轉折彎、Backspace 退一點、Enter 完成、Esc 取消／退回單線）
   useEffect(() => {
-    if (
-      (activeTool !== 'draw-line' && activeTool !== 'backdrop') ||
-      draftPoints.length === 0
-    ) {
+    const isDrawingTool = activeTool === 'draw-line' || activeTool === 'backdrop';
+    if (!isDrawingTool) return;
+    if (draftPoints.length === 0 && !drawingCompositeTemplate) {
       return;
     }
 
@@ -387,6 +410,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         e.target instanceof HTMLElement &&
         (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')
       ) {
+        return;
+      }
+
+      if (draftPoints.length === 0) {
+        if (e.key === 'Escape' && drawingCompositeTemplate) {
+          e.preventDefault();
+          stopDrawingWithCompositeTemplate();
+        }
         return;
       }
 
@@ -400,8 +431,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (activeTool === 'draw-line') {
-          if (draftPoints.length >= 2 && activeLineId) {
-            commitDrawnPath(activeLineId, draftPoints);
+          if (draftPoints.length >= 2) {
+            if (drawingCompositeTemplate) {
+              commitCompositeDrawnPath(drawingCompositeTemplate.id, draftPoints);
+            } else if (activeLineId) {
+              commitDrawnPath(activeLineId, draftPoints);
+            }
           }
         } else {
           commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
@@ -420,9 +455,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     activeTool,
     draftPoints,
     activeLineId,
+    drawingCompositeTemplate,
     defaultBackdropKind,
     flipBend,
     commitDrawnPath,
+    commitCompositeDrawnPath,
+    stopDrawingWithCompositeTemplate,
     commitBackdropShape,
   ]);
 
@@ -825,6 +863,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const coords = getGridCoordsFromClient(e.clientX, e.clientY);
       if (!coords) return;
 
+      // 共線工具 (C)：點擊單線自動切分兩站間區段進入共線調適；點擊既有共線直接展開調適（按住 Shift 反向切換整條／切段）
+      if (activeTool === 'composite') {
+        e.stopPropagation();
+        const path = paths[pathId];
+        if (!path) return;
+        const alreadyComposite = isCompositePath(path, compositeTemplates, lines);
+        const wholePath = alreadyComposite ? !e.shiftKey : e.shiftKey;
+        const span = findStationSpanOnPath(path, coords.raw, paths, stations);
+        if (span) {
+          splitSpanAndOpenComposite(span, wholePath);
+          setCompositeHover(null);
+        }
+        return;
+      }
+
       // 站間線路刪除工具 (X)：精準移除前後兩站／分岔點之間的整段區間
       if (activeTool === 'delete-span') {
         e.stopPropagation();
@@ -888,6 +941,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       paths,
       stations,
       lines,
+      compositeTemplates,
+      splitSpanAndOpenComposite,
       deleteStationSpan,
       erasePathSegment,
       setActiveLineId,
@@ -1047,8 +1102,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     ) {
       e.preventDefault();
       if (activeTool === 'draw-line') {
-        if (draftPoints.length >= 2 && activeLineId) {
-          commitDrawnPath(activeLineId, draftPoints);
+        if (draftPoints.length >= 2) {
+          if (drawingCompositeTemplate) {
+            commitCompositeDrawnPath(drawingCompositeTemplate.id, draftPoints);
+          } else if (activeLineId) {
+            commitDrawnPath(activeLineId, draftPoints);
+          }
         }
       } else {
         commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
@@ -1086,6 +1145,28 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
+    // 0C) 共線工具 (C) 備援命中
+    if (activeTool === 'composite') {
+      const hit = findNearestPathSegment(coords.raw, paths, lines, 0.95);
+      if (hit) {
+        const path = paths[hit.pathId];
+        if (path) {
+          const alreadyComposite = isCompositePath(
+            path,
+            compositeTemplates,
+            lines
+          );
+          const wholePath = alreadyComposite ? !e.shiftKey : e.shiftKey;
+          const span = findStationSpanOnPath(path, coords.raw, paths, stations);
+          if (span) {
+            splitSpanAndOpenComposite(span, wholePath);
+            setCompositeHover(null);
+          }
+        }
+      }
+      return;
+    }
+
     // 1) 放置車站工具 (S)：優先磁吸至既有路線上的網格點，點一下即新增車站
     if (activeTool === 'station') {
       e.preventDefault();
@@ -1115,8 +1196,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       return;
     }
 
-    // 3) 拉線工具 (L)
-    if (activeTool === 'draw-line' && activeLineId) {
+    // 3) 拉線工具 (L)：支援單線拉線或共線模板多軌拉線
+    if (activeTool === 'draw-line' && (drawingCompositeTemplate || activeLineId)) {
       e.preventDefault();
       const pt = coords.snapped;
 
@@ -1131,7 +1212,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         const lastPt = draftPoints[draftPoints.length - 1];
         if (pointsEqual(pt, lastPt)) {
           if (draftPoints.length >= 2) {
-            commitDrawnPath(activeLineId, draftPoints);
+            if (drawingCompositeTemplate) {
+              commitCompositeDrawnPath(drawingCompositeTemplate.id, draftPoints);
+            } else if (activeLineId) {
+              commitDrawnPath(activeLineId, draftPoints);
+            }
           }
           setDraftPoints([]);
           drawPointerDownRef.current = null;
@@ -1142,7 +1227,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         const nextDraft = [...draftPoints, ...routed.slice(1)];
 
         if (nextDraft.length >= 4 && pointsEqual(pt, draftPoints[0])) {
-          commitDrawnPath(activeLineId, nextDraft);
+          if (drawingCompositeTemplate) {
+            commitCompositeDrawnPath(drawingCompositeTemplate.id, nextDraft);
+          } else if (activeLineId) {
+            commitDrawnPath(activeLineId, nextDraft);
+          }
           setDraftPoints([]);
           drawPointerDownRef.current = null;
           return;
@@ -1478,6 +1567,33 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     setCursorGrid(coords.snapped);
 
+    // 共線工具 (C) 即時掃描兩站／分岔點區間或既有共線路徑高亮
+    if (activeTool === 'composite') {
+      const hit = findNearestPathSegment(coords.raw, paths, lines, 0.95);
+      if (hit) {
+        const path = paths[hit.pathId];
+        if (path) {
+          const span = findStationSpanOnPath(path, coords.raw, paths, stations);
+          if (span) {
+            const isAlreadyComposite = isCompositePath(
+              path,
+              compositeTemplates,
+              lines
+            );
+            const wholePath = isAlreadyComposite ? !e.shiftKey : e.shiftKey;
+            setCompositeHover({ span, isAlreadyComposite, wholePath });
+          } else {
+            setCompositeHover(null);
+          }
+        } else {
+          setCompositeHover(null);
+        }
+      } else {
+        setCompositeHover(null);
+      }
+      return;
+    }
+
     // 站間線路刪除工具 (X) 即時掃描兩站／分岔點區間高亮
     if (activeTool === 'delete-span') {
       const hit = findNearestPathSegment(coords.raw, paths, lines, 0.7);
@@ -1635,9 +1751,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const wasDragged = drawPointerDownRef.current.dragged;
       drawPointerDownRef.current = null;
       if (wasDragged && draftPoints.length >= 2) {
-        if (activeTool === 'draw-line' && activeLineId) {
-          commitDrawnPath(activeLineId, draftPoints);
-          setDraftPoints([]);
+        if (activeTool === 'draw-line') {
+          if (drawingCompositeTemplate) {
+            commitCompositeDrawnPath(drawingCompositeTemplate.id, draftPoints);
+            setDraftPoints([]);
+          } else if (activeLineId) {
+            commitDrawnPath(activeLineId, draftPoints);
+            setDraftPoints([]);
+          }
         } else if (activeTool === 'backdrop') {
           commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
           setDraftPoints([]);
@@ -1657,6 +1778,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setHoveredEraseAnnotationId(null);
       setStationSnapPreview(null);
       setSpanHover(null);
+      setCompositeHover(null);
     }
   };
 
@@ -1795,6 +1917,61 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     return compileSimpleRoundedD(draftPreviewPoints, settings.cornerRadius, false);
   }, [draftPreviewPoints, settings.cornerRadius]);
 
+  // 共線模板拉線即時多軌同心幽靈預覽（同步即時預覽三線縮兩線智慧對齊）
+  const draftCompositePreviewLanes = useMemo(() => {
+    if (
+      activeTool !== 'draw-line' ||
+      !drawingCompositeTemplate ||
+      draftPreviewPoints.length < 2
+    ) {
+      return [];
+    }
+    const isLoop =
+      draftPreviewPoints.length >= 4 &&
+      pointsEqual(
+        draftPreviewPoints[0],
+        draftPreviewPoints[draftPreviewPoints.length - 1]
+      );
+    const simplified = simplifyOctilinearPoints(draftPreviewPoints, isLoop);
+    if (simplified.length < 2) return [];
+
+    const smartAlign = !isLoop
+      ? findSmartAlignmentForCompositePath(
+          simplified,
+          drawingCompositeTemplate,
+          paths,
+          compositeTemplates,
+          lines
+        )
+      : null;
+
+    const previewSpec = smartAlign
+      ? {
+          ...drawingCompositeTemplate,
+          alignment: smartAlign.alignmentOverride.alignment,
+          alignmentLaneIndex: smartAlign.alignmentOverride.alignmentLaneIndex,
+          lateralOffset: smartAlign.alignmentOverride.lateralOffset,
+        }
+      : drawingCompositeTemplate;
+
+    return compileCompositePreviewLanes(
+      simplified,
+      previewSpec,
+      lines,
+      settings.cornerRadius,
+      isLoop && simplified.length >= 3,
+      Boolean(smartAlign?.reversed)
+    );
+  }, [
+    activeTool,
+    drawingCompositeTemplate,
+    draftPreviewPoints,
+    paths,
+    compositeTemplates,
+    lines,
+    settings.cornerRadius,
+  ]);
+
   // 水域／地理底圖即時預覽（8 方位河流帶與圓角閉合多邊形）
   const backdropPreview = useMemo(() => {
     if (activeTool !== 'backdrop' || draftPoints.length === 0) return null;
@@ -1858,9 +2035,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   ]);
 
   const hoveredAttachment = useMemo(() => {
-    if (activeTool !== 'draw-line' || !cursorGrid || !activeLineId) return null;
+    if (
+      activeTool !== 'draw-line' ||
+      drawingCompositeTemplate ||
+      !cursorGrid ||
+      !activeLineId
+    ) {
+      return null;
+    }
     return findSameLineAttachment(cursorGrid, activeLineId, paths);
-  }, [activeTool, cursorGrid, activeLineId, paths]);
+  }, [activeTool, drawingCompositeTemplate, cursorGrid, activeLineId, paths]);
 
   // 選取單一路徑時顯示其控制點與中點把手
   const selectedPath =
@@ -1907,6 +2091,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       false
     );
   }, [spanHover, settings.cornerRadius]);
+
+  // 「共線工具 (C)」懸停紫色預覽路徑（單線預設切站間區段；既有共線預設選整條，按 Shift 反向）
+  const compositeHoverD = useMemo(() => {
+    if (!compositeHover) return '';
+    const targetPath = paths[compositeHover.span.pathId];
+    if (!targetPath || targetPath.points.length < 2) return '';
+    if (compositeHover.wholePath || compositeHover.span.isFullDelete) {
+      return compileSimpleRoundedD(
+        targetPath.points,
+        settings.cornerRadius,
+        Boolean(targetPath.closed)
+      );
+    }
+    if (compositeHover.span.spanPoints.length < 2) return '';
+    return compileSimpleRoundedD(
+      compositeHover.span.spanPoints,
+      settings.cornerRadius,
+      false
+    );
+  }, [compositeHover, paths, settings.cornerRadius]);
 
   // 放站幽靈預覽用暫時車站物件
   const previewStation: Station | null = useMemo(() => {
@@ -2330,27 +2534,55 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })()}
 
-            {/* 拉線工具即時預覽 */}
-            {draftPreviewD && activeLine && (
+            {/* 拉線工具即時預覽（單線或共線模板多軌同心預覽） */}
+            {draftCompositePreviewLanes.length > 0 ? (
               <g pointerEvents="none">
-                <path
-                  d={draftPreviewD}
-                  fill="none"
-                  stroke={activeLine.color}
-                  strokeWidth={activeLine.width * GRID_UNIT}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  opacity={0.48}
-                />
-                <path
-                  d={draftPreviewD}
-                  fill="none"
-                  stroke="#0F172A"
-                  strokeWidth={1.6 / viewport.zoom}
-                  strokeDasharray={`${5 / viewport.zoom} ${4 / viewport.zoom}`}
-                  opacity={0.65}
-                />
+                {draftCompositePreviewLanes.map(({ lane, d }) => (
+                  <path
+                    key={`draft-comp-${lane.id}`}
+                    d={d}
+                    fill="none"
+                    stroke={lane.line.color}
+                    strokeWidth={lane.widthPx}
+                    strokeLinecap="butt"
+                    strokeLinejoin="round"
+                    opacity={0.56}
+                  />
+                ))}
+                {draftPreviewD && (
+                  <path
+                    d={draftPreviewD}
+                    fill="none"
+                    stroke="#6366F1"
+                    strokeWidth={1.6 / viewport.zoom}
+                    strokeDasharray={`${5 / viewport.zoom} ${4 / viewport.zoom}`}
+                    opacity={0.78}
+                  />
+                )}
               </g>
+            ) : (
+              draftPreviewD &&
+              activeLine && (
+                <g pointerEvents="none">
+                  <path
+                    d={draftPreviewD}
+                    fill="none"
+                    stroke={activeLine.color}
+                    strokeWidth={activeLine.width * GRID_UNIT}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.48}
+                  />
+                  <path
+                    d={draftPreviewD}
+                    fill="none"
+                    stroke="#0F172A"
+                    strokeWidth={1.6 / viewport.zoom}
+                    strokeDasharray={`${5 / viewport.zoom} ${4 / viewport.zoom}`}
+                    opacity={0.65}
+                  />
+                </g>
+              )
             )}
 
             {/* 水域與地理底圖工具 (W) 即時繪製預覽 */}
@@ -2394,7 +2626,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 activeTool === 'backdrop' &&
                 defaultBackdropKind === 'polygon' &&
                 draftPoints.length >= 3;
-              const accent = activeTool === 'backdrop' ? '#0284C7' : '#0E62C6';
+              const accent =
+                activeTool === 'backdrop'
+                  ? '#0284C7'
+                  : drawingCompositeTemplate
+                    ? '#6366F1'
+                    : '#0E62C6';
               return (
                 <g key={`draft-pt-${idx}`} pointerEvents="none">
                   {isPolygonCloseTarget && (
@@ -2423,44 +2660,105 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               );
             })}
 
+            {/* 「共線工具 (C)」懸停站間區段／既有共線紫色高亮與切分點標記 */}
+            {compositeHover && compositeHoverD && (() => {
+              const hoveredPath = paths[compositeHover.span.pathId];
+              const effWidthGrid = hoveredPath
+                ? getPathEffectiveWidthGrid(
+                    hoveredPath,
+                    compositeTemplates,
+                    lines
+                  )
+                : 1;
+              const willSplit =
+                !compositeHover.wholePath && !compositeHover.span.isFullDelete;
+              return (
+                <g pointerEvents="none">
+                  <path
+                    d={compositeHoverD}
+                    fill="none"
+                    stroke="#6366F1"
+                    strokeWidth={effWidthGrid * GRID_UNIT + 10}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.28}
+                  />
+                  <path
+                    d={compositeHoverD}
+                    fill="none"
+                    stroke="#6366F1"
+                    strokeWidth={3 / viewport.zoom}
+                    strokeDasharray={`${7 / viewport.zoom} ${4 / viewport.zoom}`}
+                    strokeLinecap="round"
+                  />
+                  {willSplit &&
+                    [
+                      compositeHover.span.startBoundary,
+                      compositeHover.span.endBoundary,
+                    ].map((b, i) => {
+                      const bw = gridToWorld(b.point);
+                      return (
+                        <circle
+                          key={`comp-split-${i}`}
+                          cx={bw.x}
+                          cy={bw.y}
+                          r={10 / viewport.zoom}
+                          fill="rgba(99, 102, 241, 0.18)"
+                          stroke="#6366F1"
+                          strokeWidth={2.2 / viewport.zoom}
+                        />
+                      );
+                    })}
+                </g>
+              );
+            })()}
+
             {/* 「站間線路刪除工具 (X)」前後兩站間區段紅色高亮與截斷點標記 */}
-            {spanHover && spanHoverD && (
-              <g pointerEvents="none">
-                <path
-                  d={spanHoverD}
-                  fill="none"
-                  stroke="#E11D48"
-                  strokeWidth={
-                    ((lines[spanHover.lineId]?.width ?? 1) * GRID_UNIT) + 8
-                  }
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  opacity={0.32}
-                />
-                <path
-                  d={spanHoverD}
-                  fill="none"
-                  stroke="#E11D48"
-                  strokeWidth={3 / viewport.zoom}
-                  strokeDasharray={`${7 / viewport.zoom} ${4 / viewport.zoom}`}
-                  strokeLinecap="round"
-                />
-                {[spanHover.startBoundary, spanHover.endBoundary].map((b, i) => {
-                  const bw = gridToWorld(b.point);
-                  return (
-                    <circle
-                      key={`span-cut-${i}`}
-                      cx={bw.x}
-                      cy={bw.y}
-                      r={10 / viewport.zoom}
-                      fill="rgba(225, 29, 72, 0.16)"
-                      stroke="#E11D48"
-                      strokeWidth={2.2 / viewport.zoom}
-                    />
-                  );
-                })}
-              </g>
-            )}
+            {spanHover && spanHoverD && (() => {
+              const hoveredPath = paths[spanHover.pathId];
+              const effWidthGrid = hoveredPath
+                ? getPathEffectiveWidthGrid(
+                    hoveredPath,
+                    compositeTemplates,
+                    lines
+                  )
+                : lines[spanHover.lineId]?.width ?? 1;
+              return (
+                <g pointerEvents="none">
+                  <path
+                    d={spanHoverD}
+                    fill="none"
+                    stroke="#E11D48"
+                    strokeWidth={effWidthGrid * GRID_UNIT + 8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.32}
+                  />
+                  <path
+                    d={spanHoverD}
+                    fill="none"
+                    stroke="#E11D48"
+                    strokeWidth={3 / viewport.zoom}
+                    strokeDasharray={`${7 / viewport.zoom} ${4 / viewport.zoom}`}
+                    strokeLinecap="round"
+                  />
+                  {[spanHover.startBoundary, spanHover.endBoundary].map((b, i) => {
+                    const bw = gridToWorld(b.point);
+                    return (
+                      <circle
+                        key={`span-cut-${i}`}
+                        cx={bw.x}
+                        cy={bw.y}
+                        r={10 / viewport.zoom}
+                        fill="rgba(225, 29, 72, 0.16)"
+                        stroke="#E11D48"
+                        strokeWidth={2.2 / viewport.zoom}
+                      />
+                    );
+                  })}
+                </g>
+              );
+            })()}
 
             {/* 橡皮擦懸停單段紅色預覽 */}
             {eraserHoverD && (
@@ -2817,11 +3115,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                       width={GRID_UNIT}
                       height={GRID_UNIT}
                       rx={4}
-                      fill="rgba(14, 116, 204, 0.08)"
+                      fill={
+                        drawingCompositeTemplate
+                          ? 'rgba(99, 102, 241, 0.1)'
+                          : 'rgba(14, 116, 204, 0.08)'
+                      }
                       stroke={
                         effectiveSnapStep === 0.5
                           ? '#D97706'
-                          : activeLine?.color ?? '#0070BD'
+                          : drawingCompositeTemplate
+                            ? '#6366F1'
+                            : activeLine?.color ?? '#0070BD'
                       }
                       strokeWidth={1.5 / viewport.zoom}
                       strokeDasharray={`${4 / viewport.zoom} ${3 / viewport.zoom}`}
@@ -2832,11 +3136,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     fill={
                       effectiveSnapStep === 0.5
                         ? '#D97706'
-                        : activeTool === 'backdrop'
-                          ? '#0284C7'
-                          : activeTool === 'annotation'
-                            ? '#059669'
-                            : '#0E62C6'
+                        : activeTool === 'composite' || drawingCompositeTemplate
+                          ? '#6366F1'
+                          : activeTool === 'backdrop'
+                            ? '#0284C7'
+                            : activeTool === 'annotation'
+                              ? '#059669'
+                              : '#0E62C6'
                     }
                     stroke="#FFFFFF"
                     strokeWidth={1.4 / viewport.zoom}
@@ -2847,14 +3153,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
-      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、文字浮水印、合併候選、立體交叉或站間刪除區間 */}
+      {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、文字浮水印、合併候選、立體交叉、共線調適或站間刪除區間 */}
       <div
         className={`canvas-floating-pill ${
           activeTool === 'merge' ||
           activeTool === 'transfer-frame' ||
           activeTool === 'crossing' ||
           activeTool === 'backdrop' ||
-          activeTool === 'annotation'
+          activeTool === 'annotation' ||
+          activeTool === 'composite' ||
+          (activeTool === 'draw-line' && Boolean(drawingCompositeTemplate))
             ? 'is-interactive'
             : ''
         }`}
@@ -2866,23 +3174,30 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             backgroundColor:
               activeTool === 'delete-span'
                 ? '#E11D48'
-                : activeTool === 'merge'
-                  ? '#0D9488'
-                  : activeTool === 'transfer-frame'
-                    ? '#7C3AED'
-                    : activeTool === 'crossing'
-                      ? '#D97706'
-                      : activeTool === 'backdrop'
-                        ? '#0284C7'
-                        : activeTool === 'annotation'
-                          ? '#059669'
-                          : activeTool === 'station' &&
-                              stationSnapPreview?.passingLines[0]
-                            ? stationSnapPreview.passingLines[0].color
-                            : activeLine?.color ?? '#0070BD',
+                : activeTool === 'composite' ||
+                    (activeTool === 'draw-line' && drawingCompositeTemplate)
+                  ? '#6366F1'
+                  : activeTool === 'merge'
+                    ? '#0D9488'
+                    : activeTool === 'transfer-frame'
+                      ? '#7C3AED'
+                      : activeTool === 'crossing'
+                        ? '#D97706'
+                        : activeTool === 'backdrop'
+                          ? '#0284C7'
+                          : activeTool === 'annotation'
+                            ? '#059669'
+                            : activeTool === 'station' &&
+                                stationSnapPreview?.passingLines[0]
+                              ? stationSnapPreview.passingLines[0].color
+                              : activeLine?.color ?? '#0070BD',
           }}
         />
-        <span className="pill-strong">{TOOL_LABELS[activeTool]}</span>
+        <span className="pill-strong">
+          {activeTool === 'draw-line' && drawingCompositeTemplate
+            ? '共線模板拉線'
+            : TOOL_LABELS[activeTool]}
+        </span>
 
         {activeTool === 'annotation' ? (
           <>
@@ -3075,6 +3390,29 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               </>
             );
           })()
+        ) : activeTool === 'composite' ? (
+          <>
+            <span>·</span>
+            <span>
+              {compositeHover
+                ? compositeHover.isAlreadyComposite
+                  ? compositeHover.wholePath
+                    ? '點擊展開此共線調適（按住 Shift 切分站間區段）'
+                    : `Shift+點擊切分區段調適（${compositeHover.span.startBoundary.label} ↔ ${compositeHover.span.endBoundary.label}）`
+                  : compositeHover.wholePath || compositeHover.span.isFullDelete
+                    ? `點擊將整條「${lines[compositeHover.span.lineId]?.name ?? '路線'}」展開共線調適`
+                    : `點擊切分「${compositeHover.span.startBoundary.label} ↔ ${compositeHover.span.endBoundary.label}」展開共線調適（Shift 選整條）`
+                : '點擊任一條路線的站間區段，即展開右側共線調適子頁'}
+            </span>
+            <button
+              id="btn-hud-open-composite-templates"
+              type="button"
+              className="pill-action-btn is-violet"
+              onClick={() => openCompositeTuningForTemplate()}
+            >
+              共線模板（{Object.keys(compositeTemplates ?? {}).length}）
+            </button>
+          </>
         ) : activeTool === 'delete-span' ? (
           <>
             <span>·</span>
@@ -3096,6 +3434,26 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     .join(' ＋ ')}（點擊直接放站）`
                 : '移近既有路線自動吸附線上格點，或點空白格獨立建站'}
             </span>
+          </>
+        ) : activeTool === 'draw-line' && drawingCompositeTemplate ? (
+          <>
+            <span>·</span>
+            <span className="pill-strong">
+              {drawingCompositeTemplate.name}（{drawingCompositeTemplate.lanes.length} 軌）
+            </span>
+            <span>
+              {draftPoints.length > 0
+                ? '· Tab 翻轉 · 雙擊/右鍵/Enter 完成 · Esc 取消'
+                : '· 接於既有共線端點將自動對齊'}
+            </span>
+            <button
+              id="btn-hud-exit-composite-draw"
+              type="button"
+              className="pill-action-btn"
+              onClick={stopDrawingWithCompositeTemplate}
+            >
+              退回單線 (Esc)
+            </button>
           </>
         ) : activeTool === 'draw-line' && draftPoints.length > 0 ? (
           <>

@@ -16,6 +16,7 @@ import {
 const TOOL_HOTKEYS: Record<string, EditorTool> = {
   v: 'select',
   l: 'draw-line',
+  c: 'composite',
   s: 'station',
   o: 'crossing',
   x: 'delete-span',

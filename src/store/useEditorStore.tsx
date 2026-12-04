@@ -28,6 +28,9 @@ import type {
   BackdropPresetId,
   BackdropShape,
   BackdropShapeKind,
+  CompositeAlignmentOverride,
+  CompositeSpec,
+  CompositeTemplate,
   CrossingOverride,
   EditorTool,
   GridPoint,
@@ -61,6 +64,13 @@ import {
   finalizeBackdropPoints,
   getBackdropPreset,
 } from '../utils/backdropGeometry';
+import {
+  clampCompositeLaneGap,
+  clampCompositeLaneWidth,
+  clampSinglePathWidth,
+  createCompositeLane,
+  resolvePathCompositeSpec,
+} from '../utils/compositeGeometry';
 import { computeCycledCrossingOrder } from '../utils/crossingGeometry';
 import { clamp, createId, MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
 import {
@@ -74,14 +84,17 @@ import {
 } from '../utils/groupGeometry';
 import { pointsEqual } from '../utils/octilinear';
 import {
+  applyCommitCompositeDrawnPath,
   applyCommitDrawnPath,
   applyDeletePath,
   applyDeletePathVertex,
   applyErasePathSegment,
   applyInsertPathVertex,
+  findSmartAlignmentForCompositePath,
 } from '../utils/pathMutations';
 import {
   applyDeleteStationSpan,
+  applySplitStationSpan,
   generateNextLineCodes,
   getLinesPassingThroughPoint,
   getStationStoredLineCode,
@@ -148,6 +161,14 @@ interface EditorState {
   /** 目前滑鼠於畫布上吸附後的邏輯網格座標 */
   cursorGrid: GridPoint | null;
   selection: SelectionState;
+  /** 右側面板是否正展開「共線調適專屬子頁」 */
+  compositePanelOpen: boolean;
+  /** 共線調適子頁中目前聚焦檢視／編輯的共線模板 ID */
+  activeCompositeTemplateId: string | null;
+  /** 共線調適子頁中目前正在調適的實體路徑 ID（為 null 表示目前處於模板編輯模式） */
+  editingCompositePathId: string | null;
+  /** 拉線工具 (L) 中是否正使用某共線模板進行多軌拉線 */
+  drawingCompositeTemplateId: string | null;
 }
 
 type EditorAction =
@@ -156,6 +177,32 @@ type EditorAction =
       updater: (prev: ProjectData) => ProjectData;
       nextActiveLineId?: string;
       nextSelection?: SelectionState;
+    }
+  | {
+      type: 'SPLIT_SPAN_AND_OPEN_COMPOSITE';
+      span: StationSpanHit;
+      wholePath?: boolean;
+    }
+  | {
+      type: 'CREATE_COMPOSITE_TEMPLATE';
+      initialLineId?: string;
+      openPanel?: boolean;
+    }
+  | {
+      type: 'SAVE_PATH_AS_COMPOSITE_TEMPLATE';
+      pathId: string;
+      name?: string;
+    }
+  | {
+      type: 'OPEN_COMPOSITE_TUNING';
+      pathId?: string | null;
+      templateId?: string | null;
+    }
+  | { type: 'CLOSE_COMPOSITE_TUNING' }
+  | {
+      type: 'SET_DRAWING_COMPOSITE_TEMPLATE';
+      templateId: string | null;
+      switchToDrawTool?: boolean;
     }
   | { type: 'MERGE_STATIONS'; stationIds: string[] }
   | { type: 'UNMERGE_STATION_GROUP'; groupId: string }
@@ -221,6 +268,39 @@ function createInitialState(): EditorState {
     },
     cursorGrid: null,
     selection: EMPTY_SELECTION,
+    compositePanelOpen: false,
+    activeCompositeTemplateId: null,
+    editingCompositePathId: null,
+    drawingCompositeTemplateId: null,
+  };
+}
+
+function sanitizeCompositeUiState(
+  state: EditorState,
+  project: ProjectData
+): Pick<
+  EditorState,
+  | 'activeCompositeTemplateId'
+  | 'editingCompositePathId'
+  | 'drawingCompositeTemplateId'
+> {
+  const templates = project.compositeTemplates ?? {};
+  const activeCompositeTemplateId =
+    state.activeCompositeTemplateId && templates[state.activeCompositeTemplateId]
+      ? state.activeCompositeTemplateId
+      : Object.keys(templates)[0] ?? null;
+  const editingCompositePathId =
+    state.editingCompositePathId && project.paths[state.editingCompositePathId]
+      ? state.editingCompositePathId
+      : null;
+  const drawingCompositeTemplateId =
+    state.drawingCompositeTemplateId && templates[state.drawingCompositeTemplateId]
+      ? state.drawingCompositeTemplateId
+      : null;
+  return {
+    activeCompositeTemplateId,
+    editingCompositePathId,
+    drawingCompositeTemplateId,
   };
 }
 
@@ -239,6 +319,11 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         activeLineId: firstLineId,
         defaultStationStyle: themeSpec?.defaultStationStyle ?? 'circle-line',
         selection: EMPTY_SELECTION,
+        compositePanelOpen: false,
+        activeCompositeTemplateId:
+          Object.keys(action.project.compositeTemplates ?? {})[0] ?? null,
+        editingCompositePathId: null,
+        drawingCompositeTemplateId: null,
       };
     }
 
@@ -257,6 +342,224 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         future: [],
         activeLineId: nextActiveLineId,
         selection: action.nextSelection ?? state.selection,
+        ...sanitizeCompositeUiState(state, nextProject),
+      };
+    }
+
+    case 'SPLIT_SPAN_AND_OPEN_COMPOSITE': {
+      const origPath = state.project.paths[action.span.pathId];
+      if (!origPath) return state;
+
+      let nextProject = state.project;
+      let targetPathId = origPath.id;
+      let nextPast = state.past;
+      let nextFuture = state.future;
+
+      if (!action.wholePath && !action.span.isFullDelete) {
+        const splitRes = applySplitStationSpan(state.project, action.span);
+        nextProject = splitRes.project;
+        targetPathId = splitRes.targetPathId;
+        if (nextProject !== state.project) {
+          nextPast = [...state.past, state.project].slice(-MAX_HISTORY);
+          nextFuture = [];
+        }
+      }
+
+      const targetPath = nextProject.paths[targetPathId];
+      const nextTplId =
+        targetPath?.compositeTemplateId &&
+        nextProject.compositeTemplates?.[targetPath.compositeTemplateId]
+          ? targetPath.compositeTemplateId
+          : state.activeCompositeTemplateId &&
+              nextProject.compositeTemplates?.[state.activeCompositeTemplateId]
+            ? state.activeCompositeTemplateId
+            : Object.keys(nextProject.compositeTemplates ?? {})[0] ?? null;
+
+      return {
+        ...state,
+        project: nextProject,
+        past: nextPast,
+        future: nextFuture,
+        selection: {
+          ...EMPTY_SELECTION,
+          pathIds: [targetPathId],
+        },
+        compositePanelOpen: true,
+        editingCompositePathId: targetPathId,
+        activeCompositeTemplateId: nextTplId,
+      };
+    }
+
+    case 'CREATE_COMPOSITE_TEMPLATE': {
+      const orderedLines = Object.values(state.project.lines).sort(
+        (a, b) => b.zIndex - a.zIndex
+      );
+      if (orderedLines.length === 0) return state;
+
+      const primaryLine =
+        (action.initialLineId ? state.project.lines[action.initialLineId] : null) ??
+        state.project.lines[state.activeLineId] ??
+        orderedLines[0];
+      const secondaryLine =
+        orderedLines.find((l) => l.id !== primaryLine.id) ?? primaryLine;
+
+      const w1 = clampCompositeLaneWidth(Math.min(primaryLine.width, 0.5));
+      const w2 = clampCompositeLaneWidth(Math.min(secondaryLine.width, 0.5));
+      const existingCount = Object.keys(
+        state.project.compositeTemplates ?? {}
+      ).length;
+      const baseName =
+        primaryLine.id === secondaryLine.id
+          ? `${primaryLine.name} 雙軌共線`
+          : `${primaryLine.code || primaryLine.name}＋${secondaryLine.code || secondaryLine.name} 共線`;
+      const id = createId('ctpl');
+      const newTemplate: CompositeTemplate = {
+        id,
+        name: existingCount > 0 ? `${baseName} ${existingCount + 1}` : baseName,
+        lanes: [
+          createCompositeLane(primaryLine.id, w1),
+          createCompositeLane(secondaryLine.id, w2),
+        ],
+        laneGap: primaryLine.id === secondaryLine.id ? 0.06 : 0,
+        alignment: 'center',
+      };
+
+      const nextProject: ProjectData = {
+        ...state.project,
+        compositeTemplates: {
+          ...(state.project.compositeTemplates ?? {}),
+          [id]: newTemplate,
+        },
+      };
+
+      return {
+        ...state,
+        project: nextProject,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        compositePanelOpen: action.openPanel ?? true,
+        activeCompositeTemplateId: id,
+        editingCompositePathId: null,
+      };
+    }
+
+    case 'SAVE_PATH_AS_COMPOSITE_TEMPLATE': {
+      const path = state.project.paths[action.pathId];
+      if (!path) return state;
+      const resolved = resolvePathCompositeSpec(
+        path,
+        state.project.compositeTemplates,
+        state.project.lines
+      );
+      if (!resolved || resolved.lanes.length < 2) return state;
+
+      const id = createId('ctpl');
+      const autoName =
+        action.name?.trim() ||
+        resolved.lanes
+          .map((l) => l.line.code || l.line.name)
+          .join('＋') + ' 共線';
+      const newTemplate: CompositeTemplate = {
+        id,
+        name: autoName,
+        lanes: resolved.lanes.map((l) =>
+          createCompositeLane(l.lineId, l.widthGrid, l.styleOverride)
+        ),
+        laneGap: resolved.laneGapGrid,
+        alignment: resolved.alignment,
+        alignmentLaneIndex:
+          resolved.alignment === 'lane'
+            ? resolved.alignmentLaneIndex
+            : undefined,
+        lateralOffset: resolved.lateralOffsetGrid || undefined,
+      };
+
+      const nextPath: RailPath = {
+        ...path,
+        compositeTemplateId: id,
+        compositeDetached: false,
+        composite: undefined,
+        compositeReversed: undefined,
+        compositeAlignmentOverride: undefined,
+      };
+
+      const nextProject: ProjectData = {
+        ...state.project,
+        compositeTemplates: {
+          ...(state.project.compositeTemplates ?? {}),
+          [id]: newTemplate,
+        },
+        paths: {
+          ...state.project.paths,
+          [path.id]: nextPath,
+        },
+      };
+
+      return {
+        ...state,
+        project: nextProject,
+        past: [...state.past, state.project].slice(-MAX_HISTORY),
+        future: [],
+        activeCompositeTemplateId: id,
+      };
+    }
+
+    case 'OPEN_COMPOSITE_TUNING': {
+      const pathId =
+        action.pathId && state.project.paths[action.pathId]
+          ? action.pathId
+          : null;
+      const targetPath = pathId ? state.project.paths[pathId] : null;
+      const templates = state.project.compositeTemplates ?? {};
+      let nextTemplateId: string | null =
+        action.templateId !== undefined
+          ? action.templateId && templates[action.templateId]
+            ? action.templateId
+            : null
+          : targetPath?.compositeTemplateId &&
+              templates[targetPath.compositeTemplateId]
+            ? targetPath.compositeTemplateId
+            : state.activeCompositeTemplateId &&
+                templates[state.activeCompositeTemplateId]
+              ? state.activeCompositeTemplateId
+              : Object.keys(templates)[0] ?? null;
+
+      return {
+        ...state,
+        compositePanelOpen: true,
+        editingCompositePathId: pathId,
+        activeCompositeTemplateId: nextTemplateId,
+        ...(pathId
+          ? {
+              selection: {
+                ...EMPTY_SELECTION,
+                pathIds: [pathId],
+              },
+            }
+          : {}),
+      };
+    }
+
+    case 'CLOSE_COMPOSITE_TUNING':
+      return {
+        ...state,
+        compositePanelOpen: false,
+        editingCompositePathId: null,
+      };
+
+    case 'SET_DRAWING_COMPOSITE_TEMPLATE': {
+      const validId =
+        action.templateId &&
+        state.project.compositeTemplates?.[action.templateId]
+          ? action.templateId
+          : null;
+      return {
+        ...state,
+        drawingCompositeTemplateId: validId,
+        ...(validId ? { activeCompositeTemplateId: validId } : {}),
+        ...(validId && action.switchToDrawTool
+          ? { activeTool: 'draw-line', selection: EMPTY_SELECTION }
+          : {}),
       };
     }
 
@@ -472,6 +775,7 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         future: [state.project, ...state.future].slice(0, MAX_HISTORY),
         activeLineId: validLineId,
         selection: EMPTY_SELECTION,
+        ...sanitizeCompositeUiState(state, previous),
       };
     }
 
@@ -488,6 +792,7 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         future: restFuture,
         activeLineId: validLineId,
         selection: EMPTY_SELECTION,
+        ...sanitizeCompositeUiState(state, next),
       };
     }
 
@@ -533,11 +838,29 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       } else if (state.selection.crossingKey) {
         nextSelection = { ...state.selection, crossingKey: null };
       }
-      return { ...state, activeTool: action.tool, selection: nextSelection };
+      const keepCompositePanel =
+        action.tool === 'select' ||
+        action.tool === 'draw-line' ||
+        action.tool === 'composite';
+      return {
+        ...state,
+        activeTool: action.tool,
+        selection: nextSelection,
+        drawingCompositeTemplateId:
+          action.tool === 'draw-line' ? state.drawingCompositeTemplateId : null,
+        compositePanelOpen: keepCompositePanel ? state.compositePanelOpen : false,
+        editingCompositePathId: keepCompositePanel
+          ? state.editingCompositePathId
+          : null,
+      };
     }
 
     case 'SET_ACTIVE_LINE':
-      return { ...state, activeLineId: action.lineId };
+      return {
+        ...state,
+        activeLineId: action.lineId,
+        drawingCompositeTemplateId: null,
+      };
 
     case 'SET_DEFAULT_STATION_STYLE':
       return { ...state, defaultStationStyle: action.style };
@@ -620,8 +943,30 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
       }
       return { ...state, cursorGrid: action.point };
 
-    case 'SET_SELECTION':
-      return { ...state, selection: action.selection };
+    case 'SET_SELECTION': {
+      const sel = action.selection;
+      const pickedNonPath =
+        sel.stationIds.length > 0 ||
+        sel.groupIds.length > 0 ||
+        sel.transferFrameIds.length > 0 ||
+        Boolean(sel.crossingKey) ||
+        (sel.backdropIds?.length ?? 0) > 0 ||
+        Boolean(sel.widgetKey) ||
+        (sel.annotationIds?.length ?? 0) > 0;
+      const nextEditingPathId =
+        state.compositePanelOpen &&
+        state.editingCompositePathId !== null &&
+        sel.pathIds.length === 1
+          ? sel.pathIds[0]
+          : state.editingCompositePathId;
+      return {
+        ...state,
+        selection: sel,
+        ...(pickedNonPath
+          ? { compositePanelOpen: false, editingCompositePathId: null }
+          : { editingCompositePathId: nextEditingPathId }),
+      };
+    }
 
     case 'CLEAR_SELECTION':
       return { ...state, selection: EMPTY_SELECTION };
@@ -681,7 +1026,13 @@ export interface EditorContextValue {
   moveLineOrder: (lineId: string, direction: 'up' | 'down') => void;
   /** 路徑拉線與局部編輯 */
   commitDrawnPath: (lineId: string, points: GridPoint[]) => void;
+  commitCompositeDrawnPath: (templateId: string, points: GridPoint[]) => void;
   updatePath: (pathId: string, patch: Partial<RailPath>, recordHistory?: boolean) => void;
+  setPathWidthOverride: (
+    pathId: string,
+    width: number | undefined,
+    recordHistory?: boolean
+  ) => void;
   setSegmentOverride: (
     pathId: string,
     segIndex: number,
@@ -691,6 +1042,37 @@ export interface EditorContextValue {
   deletePathVertex: (pathId: string, vertexIndex: number) => void;
   erasePathSegment: (pathId: string, segIndex: number) => void;
   deletePath: (pathId: string) => void;
+  /** 共線調適專屬子頁、共線模板（連動／脫鉤）與站間切段轉共線 */
+  openCompositeTuningForPath: (pathId: string) => void;
+  openCompositeTuningForTemplate: (templateId?: string | null) => void;
+  closeCompositeTuning: () => void;
+  createCompositeTemplate: (initialLineId?: string, openPanel?: boolean) => void;
+  updateCompositeTemplate: (
+    templateId: string,
+    patch: Partial<Omit<CompositeTemplate, 'id'>>,
+    recordHistory?: boolean
+  ) => void;
+  deleteCompositeTemplate: (templateId: string) => void;
+  startDrawingWithCompositeTemplate: (templateId: string) => void;
+  stopDrawingWithCompositeTemplate: () => void;
+  splitSpanAndOpenComposite: (span: StationSpanHit, wholePath?: boolean) => void;
+  applyTemplateToPath: (pathId: string, templateId: string) => void;
+  updatePathCompositeSpec: (
+    pathId: string,
+    updater: (spec: CompositeSpec) => CompositeSpec,
+    recordHistory?: boolean
+  ) => void;
+  upgradeSinglePathToComposite: (pathId: string, secondLineId: string) => void;
+  relinkPathToCompositeTemplate: (pathId: string, templateId?: string) => void;
+  savePathAsCompositeTemplate: (pathId: string, name?: string) => void;
+  togglePathCompositeReversed: (pathId: string) => void;
+  setPathCompositeAlignmentOverride: (
+    pathId: string,
+    override: CompositeAlignmentOverride | null,
+    recordHistory?: boolean
+  ) => void;
+  applySmartAlignmentToPath: (pathId: string) => boolean;
+  revertPathToSingleLine: (pathId: string, keepLineId?: string) => void;
   /** 車站與站間線路刪除 */
   setDefaultStationStyle: (style: StationVisualStyle) => void;
   placeStation: (point: GridPoint, styleOverride?: StationVisualStyle) => void;
@@ -1337,6 +1719,17 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
+  const commitCompositeDrawnPath = useCallback(
+    (templateId: string, points: GridPoint[]) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) =>
+          applyCommitCompositeDrawnPath(prev, templateId, points).project,
+      });
+    },
+    []
+  );
+
   const updatePath = useCallback(
     (pathId: string, patch: Partial<RailPath>, recordHistory = true) => {
       const applyPatch = (prev: ProjectData): ProjectData => {
@@ -1355,6 +1748,739 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         dispatch({ type: 'SET_PROJECT_SILENT', updater: applyPatch });
       }
+    },
+    []
+  );
+
+  const setPathWidthOverride = useCallback(
+    (pathId: string, width: number | undefined, recordHistory = true) => {
+      const applyWidth = (prev: ProjectData): ProjectData => {
+        const target = prev.paths[pathId];
+        if (!target) return prev;
+        const nextWidth =
+          width === undefined ? undefined : clampSinglePathWidth(width);
+        if (target.widthOverride === nextWidth) return prev;
+        return {
+          ...prev,
+          paths: {
+            ...prev.paths,
+            [pathId]: {
+              ...target,
+              widthOverride: nextWidth,
+            },
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyWidth });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyWidth });
+      }
+    },
+    []
+  );
+
+  const openCompositeTuningForPath = useCallback((pathId: string) => {
+    dispatch({ type: 'OPEN_COMPOSITE_TUNING', pathId });
+  }, []);
+
+  const openCompositeTuningForTemplate = useCallback(
+    (templateId?: string | null) => {
+      dispatch({ type: 'OPEN_COMPOSITE_TUNING', pathId: null, templateId });
+    },
+    []
+  );
+
+  const closeCompositeTuning = useCallback(() => {
+    dispatch({ type: 'CLOSE_COMPOSITE_TUNING' });
+  }, []);
+
+  const createCompositeTemplate = useCallback(
+    (initialLineId?: string, openPanel = true) => {
+      dispatch({ type: 'CREATE_COMPOSITE_TEMPLATE', initialLineId, openPanel });
+    },
+    []
+  );
+
+  const updateCompositeTemplate = useCallback(
+    (
+      templateId: string,
+      patch: Partial<Omit<CompositeTemplate, 'id'>>,
+      recordHistory = true
+    ) => {
+      const applyUpdate = (prev: ProjectData): ProjectData => {
+        const target = prev.compositeTemplates?.[templateId];
+        if (!target) return prev;
+        const nextLanes = patch.lanes
+          ? patch.lanes.map((lane) => ({
+              ...lane,
+              width: clampCompositeLaneWidth(lane.width),
+            }))
+          : target.lanes;
+        if (nextLanes.length < 2) return prev;
+
+        const nextAlignment = patch.alignment ?? target.alignment;
+        const rawIdx =
+          patch.alignmentLaneIndex !== undefined
+            ? patch.alignmentLaneIndex
+            : target.alignmentLaneIndex ?? 0;
+        const nextTpl: CompositeTemplate = {
+          ...target,
+          ...patch,
+          id: target.id,
+          name:
+            patch.name !== undefined
+              ? patch.name
+              : target.name,
+          lanes: nextLanes,
+          laneGap:
+            patch.laneGap !== undefined
+              ? clampCompositeLaneGap(patch.laneGap)
+              : target.laneGap,
+          alignment: nextAlignment,
+          alignmentLaneIndex:
+            nextAlignment === 'lane'
+              ? clamp(Math.floor(rawIdx), 0, nextLanes.length - 1)
+              : undefined,
+          lateralOffset:
+            patch.lateralOffset !== undefined
+              ? Math.round(clamp(patch.lateralOffset, -2, 2) * 100) / 100
+              : target.lateralOffset,
+        };
+        return {
+          ...prev,
+          compositeTemplates: {
+            ...prev.compositeTemplates,
+            [templateId]: nextTpl,
+          },
+        };
+      };
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyUpdate });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyUpdate });
+      }
+    },
+    []
+  );
+
+  const deleteCompositeTemplate = useCallback((templateId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const tpl = prev.compositeTemplates?.[templateId];
+        if (!tpl) return prev;
+        const nextTemplates = { ...prev.compositeTemplates };
+        delete nextTemplates[templateId];
+
+        // 刪除模板時將所有連動中的路徑轉為脫鉤獨立共線，確保畫布既有路線絕不消失
+        const nextPaths: ProjectData['paths'] = {};
+        for (const [pid, path] of Object.entries(prev.paths)) {
+          if (path.compositeTemplateId === templateId) {
+            if (!path.compositeDetached) {
+              const resolved = resolvePathCompositeSpec(
+                path,
+                prev.compositeTemplates,
+                prev.lines
+              );
+              if (resolved && resolved.lanes.length >= 2) {
+                nextPaths[pid] = {
+                  ...path,
+                  compositeTemplateId: null,
+                  compositeDetached: true,
+                  compositeReversed: undefined,
+                  compositeAlignmentOverride: undefined,
+                  composite: {
+                    lanes: resolved.lanes.map((l) => ({
+                      id: l.id,
+                      lineId: l.lineId,
+                      width: l.widthGrid,
+                      ...(l.styleOverride ? { styleOverride: l.styleOverride } : {}),
+                    })),
+                    laneGap: resolved.laneGapGrid,
+                    alignment: resolved.alignment,
+                    alignmentLaneIndex:
+                      resolved.alignment === 'lane'
+                        ? resolved.alignmentLaneIndex
+                        : undefined,
+                    lateralOffset: resolved.lateralOffsetGrid || undefined,
+                  },
+                };
+              } else {
+                const {
+                  compositeTemplateId: _tid,
+                  compositeDetached: _det,
+                  composite: _comp,
+                  compositeReversed: _rev,
+                  compositeAlignmentOverride: _align,
+                  ...rest
+                } = path;
+                nextPaths[pid] = rest;
+              }
+            } else {
+              nextPaths[pid] = {
+                ...path,
+                compositeTemplateId: null,
+              };
+            }
+          } else {
+            nextPaths[pid] = path;
+          }
+        }
+
+        return {
+          ...prev,
+          compositeTemplates: nextTemplates,
+          paths: nextPaths,
+        };
+      },
+    });
+  }, []);
+
+  const startDrawingWithCompositeTemplate = useCallback((templateId: string) => {
+    dispatch({
+      type: 'SET_DRAWING_COMPOSITE_TEMPLATE',
+      templateId,
+      switchToDrawTool: true,
+    });
+  }, []);
+
+  const stopDrawingWithCompositeTemplate = useCallback(() => {
+    dispatch({ type: 'SET_DRAWING_COMPOSITE_TEMPLATE', templateId: null });
+  }, []);
+
+  const splitSpanAndOpenComposite = useCallback(
+    (span: StationSpanHit, wholePath = false) => {
+      dispatch({ type: 'SPLIT_SPAN_AND_OPEN_COMPOSITE', span, wholePath });
+    },
+    []
+  );
+
+  const applyTemplateToPath = useCallback((pathId: string, templateId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const path = prev.paths[pathId];
+        const tpl = prev.compositeTemplates?.[templateId];
+        if (!path || !tpl) return prev;
+        const firstLineId = tpl.lanes.find((l) => Boolean(prev.lines[l.lineId]))?.lineId;
+        if (!firstLineId) return prev;
+
+        const smartAlign = !path.closed
+          ? findSmartAlignmentForCompositePath(
+              path.points,
+              tpl,
+              prev.paths,
+              prev.compositeTemplates,
+              prev.lines,
+              pathId
+            )
+          : null;
+
+        const nextPath: RailPath = {
+          ...path,
+          lineId: firstLineId,
+          startJunction: null,
+          endJunction: null,
+          segmentOverrides: undefined,
+          widthOverride: undefined,
+          compositeTemplateId: tpl.id,
+          compositeDetached: false,
+          composite: undefined,
+          compositeReversed: smartAlign?.reversed ? true : undefined,
+          compositeAlignmentOverride: smartAlign?.alignmentOverride ?? undefined,
+        };
+        return {
+          ...prev,
+          paths: {
+            ...prev.paths,
+            [pathId]: nextPath,
+          },
+        };
+      },
+    });
+  }, []);
+
+  const updatePathCompositeSpec = useCallback(
+    (
+      pathId: string,
+      updater: (spec: CompositeSpec) => CompositeSpec,
+      recordHistory = true
+    ) => {
+      const applyUpdate = (prev: ProjectData): ProjectData => {
+        const path = prev.paths[pathId];
+        if (!path) return prev;
+        const resolved = resolvePathCompositeSpec(
+          path,
+          prev.compositeTemplates,
+          prev.lines
+        );
+        const baseSpec: CompositeSpec = resolved
+          ? {
+              lanes: resolved.lanes.map((l) => ({
+                id: l.id,
+                lineId: l.lineId,
+                width: l.widthGrid,
+                ...(l.styleOverride ? { styleOverride: l.styleOverride } : {}),
+              })),
+              laneGap: resolved.laneGapGrid,
+              alignment: resolved.alignment,
+              alignmentLaneIndex:
+                resolved.alignment === 'lane'
+                  ? resolved.alignmentLaneIndex
+                  : undefined,
+              lateralOffset: resolved.lateralOffsetGrid || undefined,
+            }
+          : {
+              lanes: [
+                createCompositeLane(
+                  path.lineId,
+                  clampCompositeLaneWidth(
+                    Math.min(
+                      path.widthOverride ?? prev.lines[path.lineId]?.width ?? 0.5,
+                      0.5
+                    )
+                  )
+                ),
+              ],
+              laneGap: 0,
+              alignment: 'center',
+            };
+
+        const rawNext = updater(baseSpec);
+        const validLanes = rawNext.lanes
+          .filter((l) => Boolean(prev.lines[l.lineId]))
+          .map((l) => ({
+            ...l,
+            width: clampCompositeLaneWidth(l.width),
+          }));
+
+        // 若剩餘子軌少於 2 條，自動退回單線路徑
+        if (validLanes.length < 2) {
+          const keepLineId = validLanes[0]?.lineId ?? path.lineId;
+          const {
+            compositeTemplateId: _tid,
+            compositeDetached: _det,
+            composite: _comp,
+            compositeReversed: _rev,
+            compositeAlignmentOverride: _align,
+            ...rest
+          } = path;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...rest,
+                lineId: prev.lines[keepLineId] ? keepLineId : path.lineId,
+              },
+            },
+          };
+        }
+
+        const nextAlign = rawNext.alignment ?? 'center';
+        const nextSpec: CompositeSpec = {
+          lanes: validLanes,
+          laneGap: clampCompositeLaneGap(rawNext.laneGap),
+          alignment: nextAlign,
+          alignmentLaneIndex:
+            nextAlign === 'lane'
+              ? clamp(
+                  Math.floor(rawNext.alignmentLaneIndex ?? 0),
+                  0,
+                  validLanes.length - 1
+                )
+              : undefined,
+          lateralOffset:
+            rawNext.lateralOffset !== undefined &&
+            Math.abs(rawNext.lateralOffset) > 1e-4
+              ? Math.round(clamp(rawNext.lateralOffset, -2, 2) * 100) / 100
+              : undefined,
+        };
+
+        return {
+          ...prev,
+          paths: {
+            ...prev.paths,
+            [pathId]: {
+              ...path,
+              lineId: validLanes[0].lineId,
+              startJunction: null,
+              endJunction: null,
+              segmentOverrides: undefined,
+              widthOverride: undefined,
+              // 保留原本的 compositeTemplateId 參照，讓使用者隨時可一鍵「恢復連動模板」
+              compositeDetached: true,
+              compositeReversed: undefined,
+              compositeAlignmentOverride: undefined,
+              composite: nextSpec,
+            },
+          },
+        };
+      };
+
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyUpdate });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyUpdate });
+      }
+    },
+    []
+  );
+
+  const upgradeSinglePathToComposite = useCallback(
+    (pathId: string, secondLineId: string) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const path = prev.paths[pathId];
+          const firstLine = path ? prev.lines[path.lineId] : null;
+          const secondLine = prev.lines[secondLineId];
+          if (!path || !firstLine || !secondLine) return prev;
+
+          const w1 = clampCompositeLaneWidth(
+            Math.min(path.widthOverride ?? firstLine.width, 0.5)
+          );
+          const w2 = clampCompositeLaneWidth(Math.min(secondLine.width, 0.5));
+          const initialSpec: CompositeSpec = {
+            lanes: [
+              createCompositeLane(firstLine.id, w1),
+              createCompositeLane(secondLine.id, w2),
+            ],
+            laneGap: firstLine.id === secondLine.id ? 0.06 : 0,
+            alignment: 'center',
+          };
+
+          const smartAlign = !path.closed
+            ? findSmartAlignmentForCompositePath(
+                path.points,
+                initialSpec,
+                prev.paths,
+                prev.compositeTemplates,
+                prev.lines,
+                pathId
+              )
+            : null;
+
+          const finalLanes = smartAlign?.reversed
+            ? [...initialSpec.lanes].reverse()
+            : initialSpec.lanes;
+          const finalSpec: CompositeSpec = {
+            ...initialSpec,
+            lanes: finalLanes,
+            alignment: smartAlign?.alignmentOverride.alignment ?? 'center',
+            alignmentLaneIndex: smartAlign?.alignmentOverride.alignmentLaneIndex,
+            lateralOffset: smartAlign?.alignmentOverride.lateralOffset,
+          };
+
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                startJunction: null,
+                endJunction: null,
+                segmentOverrides: undefined,
+                widthOverride: undefined,
+                compositeTemplateId: null,
+                compositeDetached: true,
+                compositeReversed: undefined,
+                compositeAlignmentOverride: undefined,
+                composite: finalSpec,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const relinkPathToCompositeTemplate = useCallback(
+    (pathId: string, templateId?: string) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const path = prev.paths[pathId];
+          if (!path) return prev;
+          const targetTplId = templateId ?? path.compositeTemplateId;
+          if (!targetTplId || !prev.compositeTemplates?.[targetTplId]) {
+            return prev;
+          }
+          const tpl = prev.compositeTemplates[targetTplId];
+          const firstLineId =
+            tpl.lanes.find((l) => Boolean(prev.lines[l.lineId]))?.lineId ??
+            path.lineId;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                lineId: firstLineId,
+                compositeTemplateId: targetTplId,
+                compositeDetached: false,
+                composite: undefined,
+              },
+            },
+          };
+        },
+      });
+    },
+    []
+  );
+
+  const savePathAsCompositeTemplate = useCallback(
+    (pathId: string, name?: string) => {
+      dispatch({ type: 'SAVE_PATH_AS_COMPOSITE_TEMPLATE', pathId, name });
+    },
+    []
+  );
+
+  const togglePathCompositeReversed = useCallback((pathId: string) => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const path = prev.paths[pathId];
+        if (!path) return prev;
+        const isLinked =
+          Boolean(path.compositeTemplateId) &&
+          !path.compositeDetached &&
+          Boolean(prev.compositeTemplates?.[path.compositeTemplateId!]);
+
+        if (isLinked) {
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                compositeReversed: !path.compositeReversed,
+              },
+            },
+          };
+        }
+
+        if (path.composite && path.composite.lanes.length >= 2) {
+          const n = path.composite.lanes.length;
+          const nextLanes = [...path.composite.lanes].reverse();
+          const nextLaneIdx =
+            path.composite.alignment === 'lane'
+              ? n - 1 - clamp(path.composite.alignmentLaneIndex ?? 0, 0, n - 1)
+              : undefined;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                composite: {
+                  ...path.composite,
+                  lanes: nextLanes,
+                  alignmentLaneIndex: nextLaneIdx,
+                },
+              },
+            },
+          };
+        }
+
+        return prev;
+      },
+    });
+  }, []);
+
+  const setPathCompositeAlignmentOverride = useCallback(
+    (
+      pathId: string,
+      override: CompositeAlignmentOverride | null,
+      recordHistory = true
+    ) => {
+      const applyAlign = (prev: ProjectData): ProjectData => {
+        const path = prev.paths[pathId];
+        if (!path) return prev;
+        const isLinked =
+          Boolean(path.compositeTemplateId) &&
+          !path.compositeDetached &&
+          Boolean(prev.compositeTemplates?.[path.compositeTemplateId!]);
+
+        if (isLinked) {
+          const tpl = prev.compositeTemplates[path.compositeTemplateId!];
+          const normalized: CompositeAlignmentOverride | undefined = override
+            ? {
+                alignment: override.alignment,
+                alignmentLaneIndex:
+                  override.alignment === 'lane'
+                    ? clamp(
+                        Math.floor(override.alignmentLaneIndex ?? 0),
+                        0,
+                        Math.max(0, tpl.lanes.length - 1)
+                      )
+                    : undefined,
+                lateralOffset:
+                  override.lateralOffset !== undefined &&
+                  Math.abs(override.lateralOffset) > 1e-4
+                    ? Math.round(clamp(override.lateralOffset, -2, 2) * 100) / 100
+                    : undefined,
+              }
+            : undefined;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                compositeAlignmentOverride: normalized,
+              },
+            },
+          };
+        }
+
+        if (path.composite && override) {
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...path,
+                composite: {
+                  ...path.composite,
+                  alignment: override.alignment,
+                  alignmentLaneIndex:
+                    override.alignment === 'lane'
+                      ? clamp(
+                          Math.floor(override.alignmentLaneIndex ?? 0),
+                          0,
+                          Math.max(0, path.composite.lanes.length - 1)
+                        )
+                      : undefined,
+                  lateralOffset:
+                    override.lateralOffset !== undefined &&
+                    Math.abs(override.lateralOffset) > 1e-4
+                      ? Math.round(clamp(override.lateralOffset, -2, 2) * 100) / 100
+                      : undefined,
+                },
+              },
+            },
+          };
+        }
+
+        return prev;
+      };
+
+      if (recordHistory) {
+        dispatch({ type: 'COMMIT_PROJECT', updater: applyAlign });
+      } else {
+        dispatch({ type: 'SET_PROJECT_SILENT', updater: applyAlign });
+      }
+    },
+    []
+  );
+
+  const applySmartAlignmentToPath = useCallback((pathId: string): boolean => {
+    const cur = latestProjectRef.current;
+    const path = cur.paths[pathId];
+    if (!path || path.closed) return false;
+    const isLinked =
+      Boolean(path.compositeTemplateId) &&
+      !path.compositeDetached &&
+      Boolean(cur.compositeTemplates?.[path.compositeTemplateId!]);
+    const spec: CompositeSpec | null = isLinked
+      ? cur.compositeTemplates[path.compositeTemplateId!]
+      : path.composite ?? null;
+    if (!spec || spec.lanes.length < 2) return false;
+
+    const smart = findSmartAlignmentForCompositePath(
+      path.points,
+      spec,
+      cur.paths,
+      cur.compositeTemplates,
+      cur.lines,
+      pathId
+    );
+    if (!smart) return false;
+
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        const target = prev.paths[pathId];
+        if (!target) return prev;
+        if (isLinked) {
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...target,
+                compositeReversed: smart.reversed ? true : undefined,
+                compositeAlignmentOverride: smart.alignmentOverride,
+              },
+            },
+          };
+        }
+        if (target.composite) {
+          const nextLanes = smart.reversed
+            ? [...target.composite.lanes].reverse()
+            : target.composite.lanes;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...target,
+                composite: {
+                  ...target.composite,
+                  lanes: nextLanes,
+                  alignment: smart.alignmentOverride.alignment,
+                  alignmentLaneIndex: smart.alignmentOverride.alignmentLaneIndex,
+                  lateralOffset: smart.alignmentOverride.lateralOffset,
+                },
+              },
+            },
+          };
+        }
+        return prev;
+      },
+    });
+    return true;
+  }, []);
+
+  const revertPathToSingleLine = useCallback(
+    (pathId: string, keepLineId?: string) => {
+      dispatch({
+        type: 'COMMIT_PROJECT',
+        updater: (prev) => {
+          const path = prev.paths[pathId];
+          if (!path) return prev;
+          const resolved = resolvePathCompositeSpec(
+            path,
+            prev.compositeTemplates,
+            prev.lines
+          );
+          const fallbackLineId =
+            (keepLineId && prev.lines[keepLineId] ? keepLineId : null) ??
+            resolved?.lanes[0]?.lineId ??
+            path.lineId;
+          const {
+            compositeTemplateId: _tid,
+            compositeDetached: _det,
+            composite: _comp,
+            compositeReversed: _rev,
+            compositeAlignmentOverride: _align,
+            ...rest
+          } = path;
+          return {
+            ...prev,
+            paths: {
+              ...prev.paths,
+              [pathId]: {
+                ...rest,
+                lineId: fallbackLineId,
+              },
+            },
+          };
+        },
+      });
     },
     []
   );
@@ -2616,12 +3742,32 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteLine,
       moveLineOrder,
       commitDrawnPath,
+      commitCompositeDrawnPath,
       updatePath,
+      setPathWidthOverride,
       setSegmentOverride,
       insertPathVertex,
       deletePathVertex,
       erasePathSegment,
       deletePath,
+      openCompositeTuningForPath,
+      openCompositeTuningForTemplate,
+      closeCompositeTuning,
+      createCompositeTemplate,
+      updateCompositeTemplate,
+      deleteCompositeTemplate,
+      startDrawingWithCompositeTemplate,
+      stopDrawingWithCompositeTemplate,
+      splitSpanAndOpenComposite,
+      applyTemplateToPath,
+      updatePathCompositeSpec,
+      upgradeSinglePathToComposite,
+      relinkPathToCompositeTemplate,
+      savePathAsCompositeTemplate,
+      togglePathCompositeReversed,
+      setPathCompositeAlignmentOverride,
+      applySmartAlignmentToPath,
+      revertPathToSingleLine,
       setDefaultStationStyle,
       placeStation,
       updateStation,
@@ -2709,12 +3855,32 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteLine,
       moveLineOrder,
       commitDrawnPath,
+      commitCompositeDrawnPath,
       updatePath,
+      setPathWidthOverride,
       setSegmentOverride,
       insertPathVertex,
       deletePathVertex,
       erasePathSegment,
       deletePath,
+      openCompositeTuningForPath,
+      openCompositeTuningForTemplate,
+      closeCompositeTuning,
+      createCompositeTemplate,
+      updateCompositeTemplate,
+      deleteCompositeTemplate,
+      startDrawingWithCompositeTemplate,
+      stopDrawingWithCompositeTemplate,
+      splitSpanAndOpenComposite,
+      applyTemplateToPath,
+      updatePathCompositeSpec,
+      upgradeSinglePathToComposite,
+      relinkPathToCompositeTemplate,
+      savePathAsCompositeTemplate,
+      togglePathCompositeReversed,
+      setPathCompositeAlignmentOverride,
+      applySmartAlignmentToPath,
+      revertPathToSingleLine,
       setDefaultStationStyle,
       placeStation,
       updateStation,

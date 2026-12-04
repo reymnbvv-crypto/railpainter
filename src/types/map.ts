@@ -468,6 +468,7 @@ export interface ProjectData {
 export type EditorTool =
   | 'select'
   | 'draw-line'
+  | 'composite'
   | 'station'
   | 'delete-span'
   | 'eraser'

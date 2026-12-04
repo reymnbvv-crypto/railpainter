@@ -650,6 +650,36 @@ export function findStationSpanOnPath(
   };
 }
 
+function copyPathVisualAttrs(path: RailPath): Partial<RailPath> {
+  return {
+    ...(path.widthOverride !== undefined
+      ? { widthOverride: path.widthOverride }
+      : {}),
+    ...(path.compositeTemplateId !== undefined
+      ? { compositeTemplateId: path.compositeTemplateId }
+      : {}),
+    ...(path.compositeDetached !== undefined
+      ? { compositeDetached: path.compositeDetached }
+      : {}),
+    ...(path.composite
+      ? {
+          composite: {
+            ...path.composite,
+            lanes: path.composite.lanes.map((lane) => ({ ...lane })),
+          },
+        }
+      : {}),
+    ...(path.compositeReversed !== undefined
+      ? { compositeReversed: path.compositeReversed }
+      : {}),
+    ...(path.compositeAlignmentOverride
+      ? {
+          compositeAlignmentOverride: { ...path.compositeAlignmentOverride },
+        }
+      : {}),
+  };
+}
+
 /** 執行「刪除前後兩站／分岔點之間線路」並完整保留兩端車站與剩餘路徑 */
 export function applyDeleteStationSpan(
   prev: ProjectData,
@@ -728,6 +758,7 @@ export function applyDeleteStationSpan(
       points: suffixPts,
       startJunction: null,
       endJunction: path.endJunction ?? null,
+      ...copyPathVisualAttrs(path),
     };
     replacementIds.push(suffixId);
   }
@@ -737,6 +768,137 @@ export function applyDeleteStationSpan(
     path.id,
     replacementIds
   );
+}
+
+/**
+ * 執行「站間切段轉獨立路徑（供共線工具 C 單獨調適兩站間區段）」：
+ * 完整保留前後段原路徑與兩端車站，將點選的站間區段拆出為獨立路徑並回傳其 ID。
+ */
+export function applySplitStationSpan(
+  prev: ProjectData,
+  span: StationSpanHit
+): { project: ProjectData; targetPathId: string } {
+  const path = prev.paths[span.pathId];
+  if (!path || path.points.length < 2) {
+    return { project: prev, targetPathId: span.pathId };
+  }
+
+  // 若區段即為整條路徑，無須切割直接回傳原路徑 ID
+  if (span.isFullDelete) {
+    return { project: prev, targetPathId: path.id };
+  }
+
+  const nextPaths: Record<string, RailPath> = { ...prev.paths };
+  delete nextPaths[path.id];
+
+  const { cum, segLens, total } = buildArcLengthTable(
+    path.points,
+    Boolean(path.closed)
+  );
+  const replacementIds: string[] = [];
+  const visualAttrs = copyPathVisualAttrs(path);
+
+  if (path.closed) {
+    // 環線切出目標站間區段＋保留互補開放弧段
+    const remainPts = extractClosedArcPolyline(
+      path.points,
+      cum,
+      segLens,
+      span.endBoundary.s,
+      span.startBoundary.s
+    );
+    const spanPts = span.spanPoints;
+    if (remainPts.length >= 2) {
+      nextPaths[path.id] = {
+        ...path,
+        points: remainPts,
+        closed: undefined,
+        segmentOverrides: undefined,
+      };
+      replacementIds.push(path.id);
+    }
+
+    const targetPathId = replacementIds.length === 0 ? path.id : createId('path');
+    nextPaths[targetPathId] = {
+      id: targetPathId,
+      lineId: path.lineId,
+      points: spanPts,
+      startJunction: null,
+      endJunction: null,
+      ...visualAttrs,
+    };
+    replacementIds.push(targetPathId);
+
+    return {
+      project: rebindOrDetachJunctions(
+        { ...prev, paths: nextPaths },
+        path.id,
+        replacementIds
+      ),
+      targetPathId,
+    };
+  }
+
+  // 開放路徑：切出前段 [0 -> startBoundary]、目標區段 [start -> end]、後段 [end -> total]
+  const prefixPts =
+    span.startBoundary.s > 0.05
+      ? extractOpenSubPolyline(path.points, cum, segLens, 0, span.startBoundary.s)
+      : [];
+  const suffixPts =
+    total - span.endBoundary.s > 0.05
+      ? extractOpenSubPolyline(path.points, cum, segLens, span.endBoundary.s, total)
+      : [];
+  const spanPts = span.spanPoints;
+
+  const hasPrefix =
+    prefixPts.length >= 2 &&
+    !pointsEqual(prefixPts[0], prefixPts[prefixPts.length - 1]);
+  const hasSuffix =
+    suffixPts.length >= 2 &&
+    !pointsEqual(suffixPts[0], suffixPts[suffixPts.length - 1]);
+
+  if (hasPrefix) {
+    nextPaths[path.id] = {
+      ...path,
+      points: prefixPts,
+      endJunction: null,
+      segmentOverrides: undefined,
+    };
+    replacementIds.push(path.id);
+  }
+
+  const targetPathId = hasPrefix ? createId('path') : path.id;
+  nextPaths[targetPathId] = {
+    id: targetPathId,
+    lineId: path.lineId,
+    points: spanPts,
+    startJunction: hasPrefix ? null : path.startJunction ?? null,
+    endJunction: hasSuffix ? null : path.endJunction ?? null,
+    ...visualAttrs,
+  };
+  replacementIds.push(targetPathId);
+
+  if (hasSuffix) {
+    const suffixId = createId('path');
+    nextPaths[suffixId] = {
+      id: suffixId,
+      lineId: path.lineId,
+      points: suffixPts,
+      startJunction: null,
+      endJunction: path.endJunction ?? null,
+      ...visualAttrs,
+    };
+    replacementIds.push(suffixId);
+  }
+
+  return {
+    project: rebindOrDetachJunctions(
+      { ...prev, paths: nextPaths },
+      path.id,
+      replacementIds
+    ),
+    targetPathId,
+  };
 }
 
 function roundGrid(v: number): number {

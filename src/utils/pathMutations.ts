@@ -1,10 +1,19 @@
 import type {
+  CompositeAlignmentOverride,
+  CompositeSpec,
+  CompositeTemplate,
   GridPoint,
   ProjectData,
+  RailLine,
   RailPath,
   SegmentOverride,
   Station,
 } from '../types/map';
+import {
+  computeSmartContinuationAlignment,
+  isCompositePath,
+  resolvePathCompositeSpec,
+} from './compositeGeometry';
 import { createId } from './grid';
 import {
   findPointOnPath,
@@ -13,6 +22,21 @@ import {
   projectPointToSegment,
   simplifyOctilinearPoints,
 } from './octilinear';
+
+/** 篩選出所有非共線單線路徑（防止單線拉線從共線端點分岔拉出時誤併入共線本體） */
+function filterSingleLinePaths(
+  paths: Record<string, RailPath>,
+  compositeTemplates: Record<string, CompositeTemplate> | undefined,
+  lines: Record<string, RailLine>
+): Record<string, RailPath> {
+  const out: Record<string, RailPath> = {};
+  for (const [id, p] of Object.entries(paths)) {
+    if (!isCompositePath(p, compositeTemplates, lines)) {
+      out[id] = p;
+    }
+  }
+  return out;
+}
 
 /**
  * 處理完成拉線後的路徑寫入：
@@ -53,11 +77,16 @@ export function applyCommitDrawnPath(
     };
   }
 
+  const singlePaths = filterSingleLinePaths(
+    prev.paths,
+    prev.compositeTemplates,
+    prev.lines
+  );
   const firstPt = simplified[0];
   const lastPt = simplified[simplified.length - 1];
-  const startAttach = findSameLineAttachment(firstPt, lineId, prev.paths);
+  const startAttach = findSameLineAttachment(firstPt, lineId, singlePaths);
 
-  // 2) 從既有開放路徑之自由端點延伸
+  // 2) 從既有開放單線路徑之自由端點延伸
   if (
     startAttach &&
     (startAttach.mode === 'extend-start' || startAttach.mode === 'extend-end')
@@ -76,7 +105,7 @@ export function applyCommitDrawnPath(
 
       const endAttach = mergedIsLoop
         ? null
-        : findSameLineAttachment(lastPt, lineId, prev.paths, target.id);
+        : findSameLineAttachment(lastPt, lineId, singlePaths, target.id);
 
       const updated: RailPath = {
         ...target,
@@ -103,7 +132,7 @@ export function applyCommitDrawnPath(
 
   // 3) 建立新路徑（並自動偵測起／終點是否接於同線道岔交會）
   const newId = createId('path');
-  const endAttach = findSameLineAttachment(lastPt, lineId, prev.paths);
+  const endAttach = findSameLineAttachment(lastPt, lineId, singlePaths);
 
   const newPath: RailPath = {
     id: newId,
@@ -115,6 +144,191 @@ export function applyCommitDrawnPath(
     endJunction: endAttach
       ? { targetPathId: endAttach.pathId, turnMode: 'auto' }
       : null,
+  };
+
+  return {
+    project: {
+      ...prev,
+      paths: { ...prev.paths, [newId]: newPath },
+    },
+    resultPathId: newId,
+  };
+}
+
+/**
+ * 偵測共線路徑起終點是否緊接既有共線或共軸單線，自動求解 0 誤差對齊參數（支援三線縮兩線與單線擴雙線）。
+ */
+export function findSmartAlignmentForCompositePath(
+  points: GridPoint[],
+  spec: CompositeSpec,
+  paths: Record<string, RailPath>,
+  compositeTemplates: Record<string, CompositeTemplate> | undefined,
+  lines: Record<string, RailLine>,
+  excludePathId?: string
+): {
+  reversed: boolean;
+  alignmentOverride: CompositeAlignmentOverride;
+  matchedPathId: string;
+} | null {
+  if (points.length < 2) return null;
+  const firstPt = points[0];
+  const lastPt = points[points.length - 1];
+
+  const normDir = (a: GridPoint, b: GridPoint) => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l = Math.hypot(dx, dy);
+    return l > 1e-4 ? { x: dx / l, y: dy / l } : { x: 1, y: 0 };
+  };
+  const firstDir = normDir(points[0], points[1]);
+  const lastDir = normDir(points[points.length - 2], points[points.length - 1]);
+
+  // 1) 優先比對端點相接之既有共線路徑（如共三線縮共兩線）
+  for (const other of Object.values(paths)) {
+    if (other.id === excludePathId || other.closed || other.points.length < 2) {
+      continue;
+    }
+    const otherSpec = resolvePathCompositeSpec(other, compositeTemplates, lines);
+    if (!otherSpec) continue;
+
+    const otherStart = other.points[0];
+    const otherEnd = other.points[other.points.length - 1];
+
+    if (pointsEqual(firstPt, otherEnd)) {
+      const res = computeSmartContinuationAlignment(
+        other,
+        otherSpec,
+        true,
+        spec,
+        firstDir,
+        lines
+      );
+      if (res) return { ...res, matchedPathId: other.id };
+    }
+    if (pointsEqual(firstPt, otherStart)) {
+      const res = computeSmartContinuationAlignment(
+        other,
+        otherSpec,
+        false,
+        spec,
+        firstDir,
+        lines
+      );
+      if (res) return { ...res, matchedPathId: other.id };
+    }
+    if (pointsEqual(lastPt, otherEnd)) {
+      const res = computeSmartContinuationAlignment(
+        other,
+        otherSpec,
+        true,
+        spec,
+        lastDir,
+        lines
+      );
+      if (res) return { ...res, matchedPathId: other.id };
+    }
+    if (pointsEqual(lastPt, otherStart)) {
+      const res = computeSmartContinuationAlignment(
+        other,
+        otherSpec,
+        false,
+        spec,
+        lastDir,
+        lines
+      );
+      if (res) return { ...res, matchedPathId: other.id };
+    }
+  }
+
+  // 2) 次優比對共軸相接之既有單線路徑（單線平直匯入雙線共線時，自動鎖定該子軌中心）
+  for (const other of Object.values(paths)) {
+    if (other.id === excludePathId || other.closed || other.points.length < 2) {
+      continue;
+    }
+    if (isCompositePath(other, compositeTemplates, lines)) continue;
+    const laneIdx = spec.lanes.findIndex((lane) => lane.lineId === other.lineId);
+    if (laneIdx === -1) continue;
+
+    const otherStart = other.points[0];
+    const otherEnd = other.points[other.points.length - 1];
+    const otherStartDir = normDir(other.points[0], other.points[1]);
+    const otherEndDir = normDir(
+      other.points[other.points.length - 2],
+      other.points[other.points.length - 1]
+    );
+
+    const checkCollinear = (
+      a: { x: number; y: number },
+      b: { x: number; y: number }
+    ) => Math.abs(a.x * b.x + a.y * b.y) > 0.96;
+
+    if (
+      (pointsEqual(firstPt, otherEnd) && checkCollinear(firstDir, otherEndDir)) ||
+      (pointsEqual(firstPt, otherStart) && checkCollinear(firstDir, otherStartDir)) ||
+      (pointsEqual(lastPt, otherEnd) && checkCollinear(lastDir, otherEndDir)) ||
+      (pointsEqual(lastPt, otherStart) && checkCollinear(lastDir, otherStartDir))
+    ) {
+      return {
+        reversed: false,
+        alignmentOverride: {
+          alignment: 'lane',
+          alignmentLaneIndex: laneIdx,
+          lateralOffset: 0,
+        },
+        matchedPathId: other.id,
+      };
+    }
+  }
+
+  return null;
+}
+
+/** 以指定共線模板完成拉線並自動套用智慧承接對齊（若起終點貼合既有共線／共軸單線） */
+export function applyCommitCompositeDrawnPath(
+  prev: ProjectData,
+  templateId: string,
+  rawPoints: GridPoint[]
+): { project: ProjectData; resultPathId: string | null } {
+  const tpl = prev.compositeTemplates?.[templateId];
+  if (!tpl || rawPoints.length < 2) {
+    return { project: prev, resultPathId: null };
+  }
+  const validLanes = tpl.lanes.filter((lane) => Boolean(prev.lines[lane.lineId]));
+  if (validLanes.length < 2) {
+    return { project: prev, resultPathId: null };
+  }
+
+  const isLoop =
+    rawPoints.length >= 4 &&
+    pointsEqual(rawPoints[0], rawPoints[rawPoints.length - 1]);
+  const simplified = simplifyOctilinearPoints(rawPoints, isLoop);
+  if (simplified.length < 2) {
+    return { project: prev, resultPathId: null };
+  }
+
+  const smartAlign =
+    !isLoop
+      ? findSmartAlignmentForCompositePath(
+          simplified,
+          tpl,
+          prev.paths,
+          prev.compositeTemplates,
+          prev.lines
+        )
+      : null;
+
+  const newId = createId('path');
+  const newPath: RailPath = {
+    id: newId,
+    lineId: validLanes[0].lineId,
+    points: simplified,
+    ...(isLoop && simplified.length >= 3 ? { closed: true } : {}),
+    compositeTemplateId: tpl.id,
+    compositeDetached: false,
+    ...(smartAlign?.reversed ? { compositeReversed: true } : {}),
+    ...(smartAlign?.alignmentOverride
+      ? { compositeAlignmentOverride: smartAlign.alignmentOverride }
+      : {}),
   };
 
   return {
@@ -465,11 +679,26 @@ export function applyErasePathSegment(
       segmentOverrides: undefined,
     };
     nextPaths[suffixId] = {
+      ...path,
       id: suffixId,
-      lineId: path.lineId,
       points: suffixPts,
+      closed: undefined,
       startJunction: null,
       endJunction: path.endJunction ?? null,
+      segmentOverrides: undefined,
+      ...(path.composite
+        ? {
+            composite: {
+              ...path.composite,
+              lanes: path.composite.lanes.map((lane) => ({ ...lane })),
+            },
+          }
+        : {}),
+      ...(path.compositeAlignmentOverride
+        ? {
+            compositeAlignmentOverride: { ...path.compositeAlignmentOverride },
+          }
+        : {}),
     };
     replacementIds.push(pathId, suffixId);
   }
