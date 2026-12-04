@@ -1037,6 +1037,7 @@ export const InspectorPanel: React.FC = () => {
     backdropShapes,
     mapWidgets,
     textAnnotations,
+    compositeTemplates,
   } = state.project;
   // 圖層視角：zIndex 越大越靠上層，顯示於清單最上方
   const displayLines = Object.values(lines).sort((a, b) => b.zIndex - a.zIndex);
@@ -1076,9 +1077,10 @@ export const InspectorPanel: React.FC = () => {
         paths,
         stations,
         settings,
-        crossingOverrides
+        crossingOverrides,
+        compositeTemplates
       ),
-    [lines, paths, stations, settings, crossingOverrides]
+    [lines, paths, stations, settings, crossingOverrides, compositeTemplates]
   );
 
   const selectedCrossing = useMemo(

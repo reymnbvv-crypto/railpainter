@@ -1,5 +1,9 @@
 import type { ProjectData } from '../types/map';
 import { computeAnnotationLocalBox } from './annotationGeometry';
+import {
+  getPathEffectiveWidthGrid,
+  resolvePathCompositeSpec,
+} from './compositeGeometry';
 import { getCanvasPalette, GRID_UNIT } from './grid';
 import { sanitizeFilename } from './projectStorage';
 import {
@@ -83,6 +87,34 @@ export function computeExportContentBounds(
     6
   );
 
+  // 計算路線與多軌共線最大半寬緩衝（含對齊偏移與自由線寬，確保寬共線絕不裁切）
+  const maxLineHalfStrokePx = Object.values(project.paths).reduce(
+    (maxPx, path) => {
+      const compSpec = resolvePathCompositeSpec(
+        path,
+        project.compositeTemplates,
+        project.lines
+      );
+      if (compSpec) {
+        if (!compSpec.hasVisibleLane) return maxPx;
+        const maxReach = Math.max(
+          Math.abs(compSpec.minEdgeGrid),
+          Math.abs(compSpec.maxEdgeGrid)
+        );
+        return Math.max(maxPx, maxReach * GRID_UNIT + 6);
+      }
+      const line = project.lines[path.lineId];
+      if (!line?.visible) return maxPx;
+      const wGrid = getPathEffectiveWidthGrid(
+        path,
+        project.compositeTemplates,
+        project.lines
+      );
+      return Math.max(maxPx, (wGrid * GRID_UNIT) / 2 + 6);
+    },
+    GRID_UNIT * 0.72
+  );
+
   if (svgEl) {
     for (const layerId of EXPORT_LAYER_IDS) {
       const layer = svgEl.querySelector(`#${layerId}`);
@@ -103,7 +135,7 @@ export function computeExportContentBounds(
           layerId === 'layer-backdrop'
             ? Math.ceil(maxRiverHalfStrokePx + 2)
             : layerId === 'layer-lines'
-              ? Math.ceil(GRID_UNIT * 0.72)
+              ? Math.ceil(maxLineHalfStrokePx)
               : layerId === 'layer-labels' ||
                   layerId === 'layer-annotations-bg' ||
                   layerId === 'layer-annotations-fg'
@@ -140,15 +172,32 @@ export function computeExportContentBounds(
       }
     }
     for (const path of Object.values(project.paths)) {
-      const line = project.lines[path.lineId];
-      if (!line?.visible) continue;
+      const compSpec = resolvePathCompositeSpec(
+        path,
+        project.compositeTemplates,
+        project.lines
+      );
+      if (compSpec && !compSpec.hasVisibleLane) continue;
+      if (!compSpec && !project.lines[path.lineId]?.visible) continue;
+      const pad = compSpec
+        ? Math.max(Math.abs(compSpec.minEdgeGrid), Math.abs(compSpec.maxEdgeGrid)) *
+            GRID_UNIT +
+          6
+        : (getPathEffectiveWidthGrid(
+            path,
+            project.compositeTemplates,
+            project.lines
+          ) *
+            GRID_UNIT) /
+            2 +
+          6;
       for (const pt of path.points) {
         const wx = pt.x * GRID_UNIT;
         const wy = pt.y * GRID_UNIT;
-        minX = Math.min(minX, wx - GRID_UNIT * 0.75);
-        minY = Math.min(minY, wy - GRID_UNIT * 0.75);
-        maxX = Math.max(maxX, wx + GRID_UNIT * 0.75);
-        maxY = Math.max(maxY, wy + GRID_UNIT * 0.75);
+        minX = Math.min(minX, wx - pad);
+        minY = Math.min(minY, wy - pad);
+        maxX = Math.max(maxX, wx + pad);
+        maxY = Math.max(maxY, wy + pad);
         hasAny = true;
       }
     }

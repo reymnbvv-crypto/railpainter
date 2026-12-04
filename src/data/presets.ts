@@ -626,5 +626,6 @@ export function createInitialProject(): ProjectData {
     backdropShapes: {},
     mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
     textAnnotations: {},
+    compositeTemplates: {},
   };
 }

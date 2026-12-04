@@ -222,6 +222,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     crossingOverrides,
     backdropShapes,
     textAnnotations,
+    compositeTemplates,
   } = state.project;
   const activeLine = lines[activeLineId];
 
@@ -233,9 +234,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         paths,
         stations,
         settings,
-        crossingOverrides
+        crossingOverrides,
+        compositeTemplates
       ),
-    [lines, paths, stations, settings, crossingOverrides]
+    [lines, paths, stations, settings, crossingOverrides, compositeTemplates]
   );
 
   const crossingPlan = useMemo(
@@ -243,9 +245,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       buildCrossingRenderPlan(
         detectedCrossings,
         lines,
-        settings.showCrossings
+        settings.showCrossings,
+        settings.backgroundColor
       ),
-    [detectedCrossings, lines, settings.showCrossings]
+    [detectedCrossings, lines, settings.showCrossings, settings.backgroundColor]
   );
 
   const [isPanning, setIsPanning] = useState(false);
@@ -2174,6 +2177,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           <LinesLayer
             lines={lines}
             paths={paths}
+            compositeTemplates={compositeTemplates}
             settings={settings}
             crossingPlan={crossingPlan}
             selectedPathIds={selection.pathIds}

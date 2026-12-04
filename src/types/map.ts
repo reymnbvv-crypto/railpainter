@@ -35,13 +35,58 @@ export interface TrackJunction {
   turnMode: JunctionTurnMode;
 }
 
-/** 單一線段樣式覆寫（支援同一條線局部改為興建中虛線、空心或不同寬度） */
+/** 單一線段樣式覆寫（支援同一條線局部改為興建中虛線、空心或自訂寬度） */
 export interface SegmentOverride {
   style?: LineVisualStyle;
-  width?: LineWidthScale;
+  /** 局部線段寬度（單位：格；相容 1 / 0.85 / 0.7 / 0.5 與自由寬度） */
+  width?: number;
   color?: string;
   secondaryColor?: string;
 }
+
+/** 共線單一子軌道定義（保留原路線連結，支援同線自組合與單軌線型覆寫） */
+export interface CompositeLane {
+  /** 子軌穩定識別鍵（供拖曳排序與車站停靠軌道勾選使用） */
+  id: string;
+  /** 參照之原路線 ID（允許重複選同一條線以實現同線自組合） */
+  lineId: string;
+  /** 此子軌所占寬度（單位：格；下限 0.4 以確保圓點膠囊車站清晰可讀） */
+  width: number;
+  /** 選填：單獨覆寫此子軌線型（未設定時即時跟隨原路線 style） */
+  styleOverride?: LineVisualStyle;
+}
+
+/** 共線橫向對齊基準（解決共三線縮共兩線之奇偶位移與混寬對齊） */
+export type CompositeAlignmentMode = 'center' | 'left-edge' | 'right-edge' | 'lane';
+
+/** 共線路徑對齊覆寫設定（即使與模板寬度連動，各路段仍可保有獨立對齊方式） */
+export interface CompositeAlignmentOverride {
+  alignment: CompositeAlignmentMode;
+  alignmentLaneIndex?: number;
+  lateralOffset?: number;
+}
+
+/** 共線並排軌道組態（用於共線模板與路徑脫鉤自訂設定） */
+export interface CompositeSpec {
+  lanes: CompositeLane[];
+  /** 相鄰子軌道間之細縫寬度（單位：格，預設 0 緊貼，上限 0.12） */
+  laneGap: number;
+  /** 橫向對齊基準 */
+  alignment: CompositeAlignmentMode;
+  /** 當 alignment === 'lane' 時指定鎖定哪一條子軌中心（0-based） */
+  alignmentLaneIndex?: number;
+  /** 額外橫向偏移微調（單位：格；正值往行進方向右側，供三線縮兩線自動承接對齊） */
+  lateralOffset?: number;
+}
+
+/** 共線模板（僅存於共線調適頁面，不進主路線清單、不出現在自動圖例上） */
+export interface CompositeTemplate extends CompositeSpec {
+  id: string;
+  name: string;
+}
+
+/** 車站位於共線上時的膠囊外觀模式（預設圓點膠囊，可切換無圓點膠囊或單點） */
+export type CompositeStationMode = 'dotted-pill' | 'clean-pill' | 'single';
 
 /** 路線主檔（管理整條路線之色彩、寬度、樣式與圖層順序） */
 export interface RailLine {
@@ -66,7 +111,7 @@ export interface RailLine {
   visible: boolean;
 }
 
-/** 屬於某條路線的一段連續八方位折線路徑 */
+/** 屬於某條路線的一段連續八方位折線路徑（可升級為多軌共線路徑或單線自由寬度） */
 export interface RailPath {
   id: string;
   lineId: string;
@@ -79,6 +124,18 @@ export interface RailPath {
   endJunction?: TrackJunction | null;
   /** 以線段索引（points[i] -> points[i+1]）為鍵之局部樣式覆寫 */
   segmentOverrides?: Record<number, SegmentOverride>;
+  /** 單線路徑自由寬度覆寫（單位：格；未設定時跟隨所屬路線 line.width） */
+  widthOverride?: number;
+  /** 套用之共線模板 ID（未脫鉤時修改模板即時同步更新） */
+  compositeTemplateId?: string | null;
+  /** 是否已與共線模板脫鉤並改用本路徑專屬 composite 設定 */
+  compositeDetached?: boolean;
+  /** 本路徑專屬共線組態（無模板或已脫鉤時生效） */
+  composite?: CompositeSpec | null;
+  /** 是否左右反轉模板軌道排列順序（仍維持與模板寬度連動） */
+  compositeReversed?: boolean;
+  /** 單段覆寫對齊基準（仍維持與模板寬度連動，方便三線縮兩線各段獨立對齊） */
+  compositeAlignmentOverride?: CompositeAlignmentOverride | null;
 }
 
 /** 單一普通車站（1×1）視覺樣式 */
@@ -136,6 +193,10 @@ export interface Station {
   role: StationRole;
   /** 若已被合併成雙連／多連站，記錄所屬站群 ID */
   groupId: string | null;
+  /** 位於共線上時的膠囊外觀模式（未設定時預設 'dotted-pill' 圓點膠囊） */
+  compositeMode?: CompositeStationMode;
+  /** 共線停靠子軌 ID 白名單（未設定或空陣列代表全線停靠，勾選部分即可呈現過站不停） */
+  stoppedLaneIds?: string[];
   label: StationLabel;
 }
 
@@ -399,6 +460,8 @@ export interface ProjectData {
   mapWidgets: MapWidgetsConfig;
   /** 地理浮水印與自由文字標註集合 */
   textAnnotations: Record<string, TextAnnotation>;
+  /** 共線模板集合（僅顯示於共線調適頁面，不列於主路線清單與自動圖例） */
+  compositeTemplates: Record<string, CompositeTemplate>;
 }
 
 /** 編輯器主要工具 */

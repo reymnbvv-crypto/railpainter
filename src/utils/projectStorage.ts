@@ -2,6 +2,12 @@ import { createDefaultLabel, createStarterLines } from '../data/presets';
 import type {
   BackdropShape,
   BackdropShapeKind,
+  CompositeAlignmentMode,
+  CompositeAlignmentOverride,
+  CompositeLane,
+  CompositeSpec,
+  CompositeStationMode,
+  CompositeTemplate,
   CrossingOverride,
   CrossingVisualStyle,
   GlobalTriState,
@@ -31,6 +37,12 @@ import type {
   TransferFrame,
   TransferFrameType,
 } from '../types/map';
+import {
+  clampCompositeLaneGap,
+  clampCompositeLaneWidth,
+  clampSinglePathWidth,
+} from './compositeGeometry';
+import { createId } from './grid';
 import { createDefaultMapWidgets } from './widgetGeometry';
 
 /** localStorage 自動暫存鍵名 */
@@ -39,6 +51,17 @@ export const AUTOSAVE_STORAGE_KEY = 'railpainter_autosave_v1';
 const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024; // 25 MB 防呆上限
 
 const VALID_LINE_WIDTHS: LineWidthScale[] = [1, 0.85, 0.7, 0.5];
+const VALID_COMPOSITE_ALIGNMENTS: CompositeAlignmentMode[] = [
+  'center',
+  'left-edge',
+  'right-edge',
+  'lane',
+];
+const VALID_COMPOSITE_STATION_MODES: CompositeStationMode[] = [
+  'dotted-pill',
+  'clean-pill',
+  'single',
+];
 const VALID_GLOBAL_TRI_STATES: GlobalTriState[] = ['follow', 'on', 'off'];
 const VALID_CROSSING_STYLES: CrossingVisualStyle[] = ['gap', 'wings', 'flat'];
 const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
@@ -102,6 +125,83 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function normalizeCompositeSpec(
+  raw: unknown,
+  lines: Record<string, RailLine>
+): CompositeSpec | null {
+  if (!isPlainObject(raw) || !Array.isArray(raw.lanes)) return null;
+  const lanes: CompositeLane[] = [];
+  for (const item of raw.lanes) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.lineId !== 'string' || !lines[item.lineId]) continue;
+    const id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id
+        : createId('lane');
+    const width = clampCompositeLaneWidth(
+      isFiniteNumber(item.width) ? item.width : lines[item.lineId].width
+    );
+    const styleOverride = VALID_LINE_STYLES.includes(
+      item.styleOverride as LineVisualStyle
+    )
+      ? (item.styleOverride as LineVisualStyle)
+      : undefined;
+    lanes.push({
+      id,
+      lineId: item.lineId,
+      width,
+      ...(styleOverride ? { styleOverride } : {}),
+    });
+  }
+  if (lanes.length < 2) return null;
+
+  const alignment: CompositeAlignmentMode = VALID_COMPOSITE_ALIGNMENTS.includes(
+    raw.alignment as CompositeAlignmentMode
+  )
+    ? (raw.alignment as CompositeAlignmentMode)
+    : 'center';
+  const alignmentLaneIndex = isFiniteNumber(raw.alignmentLaneIndex)
+    ? Math.max(0, Math.min(lanes.length - 1, Math.floor(raw.alignmentLaneIndex)))
+    : undefined;
+  const lateralOffset = isFiniteNumber(raw.lateralOffset)
+    ? Math.max(-6, Math.min(6, Math.round(raw.lateralOffset * 100) / 100))
+    : undefined;
+
+  return {
+    lanes,
+    laneGap: clampCompositeLaneGap(isFiniteNumber(raw.laneGap) ? raw.laneGap : 0),
+    alignment,
+    ...(alignmentLaneIndex !== undefined ? { alignmentLaneIndex } : {}),
+    ...(lateralOffset !== undefined && Math.abs(lateralOffset) > 1e-4
+      ? { lateralOffset }
+      : {}),
+  };
+}
+
+function normalizeCompositeAlignmentOverride(
+  raw: unknown
+): CompositeAlignmentOverride | null {
+  if (!isPlainObject(raw)) return null;
+  const alignment: CompositeAlignmentMode = VALID_COMPOSITE_ALIGNMENTS.includes(
+    raw.alignment as CompositeAlignmentMode
+  )
+    ? (raw.alignment as CompositeAlignmentMode)
+    : 'center';
+  const alignmentLaneIndex = isFiniteNumber(raw.alignmentLaneIndex)
+    ? Math.max(0, Math.floor(raw.alignmentLaneIndex))
+    : undefined;
+  const lateralOffset = isFiniteNumber(raw.lateralOffset)
+    ? Math.max(-6, Math.min(6, Math.round(raw.lateralOffset * 100) / 100))
+    : undefined;
+  return {
+    alignment,
+    ...(alignmentLaneIndex !== undefined ? { alignmentLaneIndex } : {}),
+    ...(lateralOffset !== undefined && Math.abs(lateralOffset) > 1e-4
+      ? { lateralOffset }
+      : {}),
+  };
 }
 
 function normalizeLabel(raw: unknown, fallbackName = '新車站'): StationLabel {
@@ -178,6 +278,7 @@ export function createBlankProject(): ProjectData {
     backdropShapes: {},
     mapWidgets: createDefaultMapWidgets('未命名軌道線網圖'),
     textAnnotations: {},
+    compositeTemplates: {},
   };
 }
 
@@ -197,10 +298,10 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
   if (!isFiniteNumber(raw.version)) {
     return { ok: false, error: '專案檔缺少有效的 version 版本欄位。' };
   }
-  if (raw.version < 1 || raw.version > 2) {
+  if (raw.version < 1 || raw.version > 3) {
     return {
       ok: false,
-      error: `不支援的專案檔版本 (v${raw.version})，請使用 RailPainter V1 相容檔案。`,
+      error: `不支援的專案檔版本 (v${raw.version})，請使用 RailPainter 相容檔案。`,
     };
   }
 
@@ -318,6 +419,30 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     return { ok: false, error: '專案檔中未包含任何有效的路線定義。' };
   }
 
+  // 正規化共線模板集合（向下相容 V1／V2 專案）
+  const compositeTemplates: Record<string, CompositeTemplate> = {};
+  if (isPlainObject(raw.compositeTemplates)) {
+    let idx = 1;
+    for (const [key, item] of Object.entries(raw.compositeTemplates)) {
+      if (!isPlainObject(item)) continue;
+      const spec = normalizeCompositeSpec(item, lines);
+      if (!spec) continue;
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id : key;
+      const fallbackName = spec.lanes
+        .map((l) => lines[l.lineId]?.code || lines[l.lineId]?.name.slice(0, 2) || '線')
+        .join('＋');
+      compositeTemplates[id] = {
+        id,
+        name:
+          typeof item.name === 'string' && item.name.trim()
+            ? item.name.trim()
+            : fallbackName || `共線模板 ${idx}`,
+        ...spec,
+      };
+      idx += 1;
+    }
+  }
+
   // 正規化路徑
   const paths: Record<string, RailPath> = {};
   for (const [key, item] of Object.entries(raw.paths)) {
@@ -380,8 +505,8 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
           ...(VALID_LINE_STYLES.includes(ov.style as LineVisualStyle)
             ? { style: ov.style as LineVisualStyle }
             : {}),
-          ...(VALID_LINE_WIDTHS.includes(ov.width as LineWidthScale)
-            ? { width: ov.width as LineWidthScale }
+          ...(isFiniteNumber(ov.width)
+            ? { width: clampSinglePathWidth(ov.width) }
             : {}),
           ...(typeof ov.color === 'string' ? { color: ov.color } : {}),
           ...(typeof ov.secondaryColor === 'string'
@@ -392,6 +517,38 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       if (Object.keys(overrides).length > 0) {
         nextPath.segmentOverrides = overrides;
       }
+    }
+
+    // 單線自由寬度覆寫
+    if (isFiniteNumber(item.widthOverride)) {
+      nextPath.widthOverride = clampSinglePathWidth(item.widthOverride);
+    }
+
+    // 共線模板連動／脫鉤與對齊覆寫欄位
+    const normalizedComposite = normalizeCompositeSpec(item.composite, lines);
+    const validTplId =
+      typeof item.compositeTemplateId === 'string' &&
+      Boolean(compositeTemplates[item.compositeTemplateId])
+        ? item.compositeTemplateId
+        : null;
+
+    if (validTplId) {
+      nextPath.compositeTemplateId = validTplId;
+    }
+    if (typeof item.compositeDetached === 'boolean' && item.compositeDetached) {
+      nextPath.compositeDetached = true;
+    }
+    if (normalizedComposite) {
+      nextPath.composite = normalizedComposite;
+    }
+    if (typeof item.compositeReversed === 'boolean' && item.compositeReversed) {
+      nextPath.compositeReversed = true;
+    }
+    const normalizedAlignOverride = normalizeCompositeAlignmentOverride(
+      item.compositeAlignmentOverride
+    );
+    if (normalizedAlignOverride) {
+      nextPath.compositeAlignmentOverride = normalizedAlignOverride;
     }
 
     paths[id] = nextPath;
@@ -432,6 +589,22 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       }
     }
 
+    const compositeMode = VALID_COMPOSITE_STATION_MODES.includes(
+      item.compositeMode as CompositeStationMode
+    )
+      ? (item.compositeMode as CompositeStationMode)
+      : undefined;
+
+    let stoppedLaneIds: string[] | undefined;
+    if (Array.isArray(item.stoppedLaneIds)) {
+      const cleaned = item.stoppedLaneIds.filter(
+        (lid): lid is string => typeof lid === 'string' && Boolean(lid.trim())
+      );
+      if (cleaned.length > 0) {
+        stoppedLaneIds = Array.from(new Set(cleaned));
+      }
+    }
+
     stations[id] = {
       id,
       x: item.x,
@@ -446,6 +619,8 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
         ? (item.role as StationRole)
         : 'normal',
       groupId: typeof item.groupId === 'string' ? item.groupId : null,
+      ...(compositeMode ? { compositeMode } : {}),
+      ...(stoppedLaneIds ? { stoppedLaneIds } : {}),
       label: normalizeLabel(item.label, '新車站'),
     };
   }
@@ -803,6 +978,7 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
       backdropShapes,
       mapWidgets,
       textAnnotations,
+      compositeTemplates,
     },
   };
 }

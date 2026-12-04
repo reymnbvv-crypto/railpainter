@@ -1,14 +1,25 @@
 import type {
+  CompositeTemplate,
   CrossingOverride,
   CrossingVisualStyle,
   GridPoint,
+  LineVisualStyle,
   MapSettings,
   RailLine,
   RailPath,
   SegmentOverride,
   Station,
 } from '../types/map';
-import { GRID_UNIT } from './grid';
+import {
+  clampSinglePathWidth,
+  compileCompositePath,
+  offsetPrimitivesToPathPrimitives,
+  resolvePathCompositeSpec,
+  sliceOffsetPrimitivesRangeToSvgD,
+  type CompiledCompositePathGeometry,
+  type OffsetPathPrimitive,
+} from './compositeGeometry';
+import { GRID_UNIT, isDarkBackground } from './grid';
 import {
   compileLinePaths,
   evalPrimitivePoint,
@@ -32,13 +43,15 @@ export interface CrossingParticipant {
   participantId: string;
   pathId: string;
   lineId: string;
+  /** 參與此路徑之所有組成路線 ID（單線為 1 筆，共線為不重複組成線清單） */
+  constituentLineIds: string[];
   segTag: string;
   segIndex: number;
-  /** 交點在該路徑上之累計弧長（世界像素） */
+  /** 交點在該路徑邏輯中心線上之累計弧長（世界像素） */
   s: number;
   /** 交點處之單位切線向量 */
   tangent: Vec2;
-  /** 交點處實際生效之線段寬度（世界像素，已計入局部覆寫） */
+  /** 交點處實際生效之線段寬度（世界像素，已計入局部覆寫、路徑自由寬度或共線總寬度） */
   strokeWidthPx: number;
   /** 所屬路線之圖層順序 zIndex */
   lineZIndex: number;
@@ -46,6 +59,9 @@ export interface CrossingParticipant {
   totalLength: number;
   closed: boolean;
   override?: SegmentOverride;
+  widthOverride?: number;
+  /** 若此參與者為共線路徑，保存編譯幾何供平交反轉過橋補丁使用 */
+  compositeCompiled?: CompiledCompositePathGeometry;
 }
 
 export interface DetectedCrossing {
@@ -73,7 +89,15 @@ export interface FlatOverpassPatch {
   crossingKey: string;
   line: RailLine;
   override?: SegmentOverride;
+  widthOverride?: number;
   d: string;
+  /** 若上層過橋者為共線路徑，提供各可見子軌之局部補丁路徑 */
+  compositeLanes?: Array<{
+    line: RailLine;
+    style: LineVisualStyle;
+    widthPx: number;
+    d: string;
+  }>;
 }
 
 export interface CrossingRenderPlan {
@@ -96,6 +120,7 @@ interface ChordSeg {
 interface IndexedPrimitive {
   pathId: string;
   lineId: string;
+  constituentLineIds: string[];
   lineZIndex: number;
   closed: boolean;
   hasStartJunction: boolean;
@@ -104,8 +129,14 @@ interface IndexedPrimitive {
   primitives: PathPrimitive[];
   primIndex: number;
   prim: PathPrimitive;
+  /** 對應原始中心線弧長起止（共線有偏移時用於精準映射 cutMap 弧長） */
+  centerSStart: number;
+  centerSEnd: number;
   strokeWidthPx: number;
   override?: SegmentOverride;
+  widthOverride?: number;
+  compositeCompiled?: CompiledCompositePathGeometry;
+  offsetPrim?: OffsetPathPrimitive;
   minX: number;
   maxX: number;
   minY: number;
@@ -229,14 +260,20 @@ function isNearOpenEndpoint(item: IndexedPrimitive, s: number): boolean {
   return false;
 }
 
-/** 判斷同路線兩條路徑交點是否屬於道岔／端點銜接 */
+/** 判斷兩條共享相同組成路線之路徑交點是否屬於道岔／共線分合端點銜接 */
 function isSameLineJunctionTouch(
   itemA: IndexedPrimitive,
   sA: number,
   itemB: IndexedPrimitive,
   sB: number
 ): boolean {
-  if (itemA.lineId !== itemB.lineId) return false;
+  const sharesLine =
+    itemA.lineId === itemB.lineId ||
+    itemA.constituentLineIds.some((lid) =>
+      itemB.constituentLineIds.includes(lid)
+    );
+  if (!sharesLine) return false;
+
   if (itemA.pathId === itemB.pathId) {
     // 同一條路徑僅在兩交點弧長相隔夠遠時才視為自我立體交叉
     const directDiff = Math.abs(sA - sB);
@@ -246,7 +283,7 @@ function isSameLineJunctionTouch(
     return wrapDiff < GRID_UNIT * 1.4;
   }
 
-  const junctionMargin = GRID_UNIT * 0.9;
+  const junctionMargin = GRID_UNIT * 0.95;
   const aNearEnd =
     !itemA.closed &&
     (sA <= junctionMargin || itemA.totalLength - sA <= junctionMargin);
@@ -265,24 +302,40 @@ export function detectNonStationCrossings(
   paths: Record<string, RailPath>,
   stations: Record<string, Station>,
   settings: MapSettings,
-  crossingOverrides: Record<string, CrossingOverride>
+  crossingOverrides: Record<string, CrossingOverride>,
+  compositeTemplates?: Record<string, CompositeTemplate>
 ): DetectedCrossing[] {
   const visibleLines = Object.values(lines)
     .filter((l) => l.visible)
     .sort((a, b) => a.zIndex - b.zIndex);
 
-  const pathsByLine = new Map<string, RailPath[]>();
+  const singlePathsByLine = new Map<string, RailPath[]>();
+  const compositeEntries: Array<{
+    path: RailPath;
+    compiled: CompiledCompositePathGeometry;
+  }> = [];
+
   for (const p of Object.values(paths)) {
     if (p.points.length < 2) continue;
-    const list = pathsByLine.get(p.lineId);
+    const compSpec = resolvePathCompositeSpec(p, compositeTemplates, lines);
+    if (compSpec) {
+      if (!compSpec.hasVisibleLane) continue;
+      const compiled = compileCompositePath(p, compSpec, settings.cornerRadius);
+      if (compiled && compiled.ribbonCenterOffsetPrimitives.length > 0) {
+        compositeEntries.push({ path: p, compiled });
+      }
+      continue;
+    }
+
+    const list = singlePathsByLine.get(p.lineId);
     if (list) list.push(p);
-    else pathsByLine.set(p.lineId, [p]);
+    else singlePathsByLine.set(p.lineId, [p]);
   }
 
-  // 1) 建立所有可見路徑的精準幾何圖元索引
+  // 1) 建立所有可見單線與共線路徑的精準幾何圖元索引
   const indexed: IndexedPrimitive[] = [];
   for (const line of visibleLines) {
-    const linePaths = pathsByLine.get(line.id);
+    const linePaths = singlePathsByLine.get(line.id);
     if (!linePaths || linePaths.length === 0) continue;
     const pathMap = new Map(linePaths.map((p) => [p.id, p]));
     const compiled = compileLinePaths(linePaths, settings.cornerRadius);
@@ -290,6 +343,11 @@ export function detectNonStationCrossings(
     for (const geo of compiled) {
       const srcPath = pathMap.get(geo.pathId);
       if (!srcPath || geo.primitives.length === 0) continue;
+
+      const baseWidthScale =
+        srcPath.widthOverride !== undefined && Number.isFinite(srcPath.widthOverride)
+          ? clampSinglePathWidth(srcPath.widthOverride)
+          : line.width;
 
       geo.primitives.forEach((prim, primIndex) => {
         // 道岔切線弧屬同線銜接結構，不主動標記為跨線交點
@@ -299,12 +357,13 @@ export function detectNonStationCrossings(
           prim.overrideSegIndex !== null
             ? srcPath.segmentOverrides?.[prim.overrideSegIndex]
             : undefined;
-        const widthScale = ov?.width ?? line.width;
+        const widthScale = ov?.width ?? baseWidthScale;
         const { chords, minX, maxX, minY, maxY } = buildPrimitiveChords(prim);
 
         indexed.push({
           pathId: geo.pathId,
           lineId: line.id,
+          constituentLineIds: [line.id],
           lineZIndex: line.zIndex,
           closed: geo.closed,
           hasStartJunction: geo.hasStartJunction,
@@ -313,8 +372,11 @@ export function detectNonStationCrossings(
           primitives: geo.primitives,
           primIndex,
           prim,
+          centerSStart: prim.sStart,
+          centerSEnd: prim.sEnd,
           strokeWidthPx: widthScale * GRID_UNIT,
           override: ov,
+          widthOverride: srcPath.widthOverride,
           minX,
           maxX,
           minY,
@@ -323,6 +385,47 @@ export function detectNonStationCrossings(
         });
       });
     }
+  }
+
+  // 1b) 索引所有可見多軌共線路徑（以視覺中心線做交點偵測，以總寬度計算切口）
+  for (const { path: srcPath, compiled } of compositeEntries) {
+    const { spec, ribbonCenterOffsetPrimitives, totalCenterLength, closed } = compiled;
+    const { primitives: visualPrims } = offsetPrimitivesToPathPrimitives(
+      ribbonCenterOffsetPrimitives
+    );
+    const constituentIds = Array.from(
+      new Set(spec.lanes.filter((l) => l.visible).map((l) => l.lineId))
+    );
+    const primaryLineId = constituentIds[0] ?? srcPath.lineId;
+
+    visualPrims.forEach((prim, primIndex) => {
+      const offPrim = ribbonCenterOffsetPrimitives[primIndex];
+      if (!offPrim) return;
+      const { chords, minX, maxX, minY, maxY } = buildPrimitiveChords(prim);
+      indexed.push({
+        pathId: srcPath.id,
+        lineId: primaryLineId,
+        constituentLineIds: constituentIds,
+        lineZIndex: spec.effectiveZIndex,
+        closed,
+        hasStartJunction: false,
+        hasEndJunction: false,
+        totalLength: totalCenterLength,
+        primitives: visualPrims,
+        primIndex,
+        prim,
+        centerSStart: offPrim.centerSStart,
+        centerSEnd: offPrim.centerSEnd,
+        strokeWidthPx: spec.totalWidthPx,
+        compositeCompiled: compiled,
+        offsetPrim: offPrim,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        chords,
+      });
+    });
   }
 
   if (indexed.length < 2) return [];
@@ -383,10 +486,10 @@ export function detectNonStationCrossings(
 
       if (!foundHit) continue;
 
-      const sA = a.prim.sStart + foundHit.uA * a.prim.length;
-      const sB = b.prim.sStart + foundHit.uB * b.prim.length;
+      const sA = a.centerSStart + foundHit.uA * (a.centerSEnd - a.centerSStart);
+      const sB = b.centerSStart + foundHit.uB * (b.centerSEnd - b.centerSStart);
 
-      // 排除開放路徑終點貼線與同線道岔銜接
+      // 排除開放路徑終點貼線與同線／共線分合道岔銜接
       if (isNearOpenEndpoint(a, sA) || isNearOpenEndpoint(b, sB)) continue;
       if (isSameLineJunctionTouch(a, sA, b, sB)) continue;
 
@@ -400,6 +503,7 @@ export function detectNonStationCrossings(
           participantId: `${a.pathId}:${a.prim.segTag}`,
           pathId: a.pathId,
           lineId: a.lineId,
+          constituentLineIds: a.constituentLineIds,
           segTag: a.prim.segTag,
           segIndex: a.prim.segIndex,
           s: sA,
@@ -410,11 +514,14 @@ export function detectNonStationCrossings(
           totalLength: a.totalLength,
           closed: a.closed,
           override: a.override,
+          widthOverride: a.widthOverride,
+          compositeCompiled: a.compositeCompiled,
         },
         partB: {
           participantId: `${b.pathId}:${b.prim.segTag}`,
           pathId: b.pathId,
           lineId: b.lineId,
+          constituentLineIds: b.constituentLineIds,
           segTag: b.prim.segTag,
           segIndex: b.prim.segIndex,
           s: sB,
@@ -425,6 +532,8 @@ export function detectNonStationCrossings(
           totalLength: b.totalLength,
           closed: b.closed,
           override: b.override,
+          widthOverride: b.widthOverride,
+          compositeCompiled: b.compositeCompiled,
         },
       });
     }
@@ -561,7 +670,8 @@ export function detectNonStationCrossings(
 export function buildCrossingRenderPlan(
   crossings: DetectedCrossing[],
   lines: Record<string, RailLine>,
-  showCrossings: boolean
+  showCrossings: boolean,
+  backgroundColor = '#FAFBFD'
 ): CrossingRenderPlan {
   const cutMap = new Map<string, ArcLengthGap[]>();
   const bridgeWings: BridgeWingGraphic[] = [];
@@ -570,6 +680,8 @@ export function buildCrossingRenderPlan(
   if (!showCrossings || crossings.length === 0) {
     return { crossings, cutMap, bridgeWings, flatPatches };
   }
+
+  const wingColor = isDarkBackground(backgroundColor) ? '#CBD5E1' : '#334155';
 
   const pushCut = (pathId: string, gap: ArcLengthGap) => {
     const list = cutMap.get(pathId);
@@ -602,20 +714,49 @@ export function buildCrossingRenderPlan(
         if (needsPatch) {
           const line = lines[upper.lineId];
           if (!line) continue;
-          const patchD = slicePrimitivesRangeToSvgD(
-            upper.primitives,
-            upper.totalLength,
-            upper.closed,
-            upper.s - maxLowerSpan,
-            upper.s + maxLowerSpan
-          );
-          if (patchD) {
-            flatPatches.push({
-              crossingKey: c.key,
-              line,
-              override: upper.override,
-              d: patchD,
-            });
+
+          if (upper.compositeCompiled) {
+            const comp = upper.compositeCompiled;
+            const compositeLanes = comp.lanes
+              .filter((lg) => lg.lane.visible)
+              .map((lg) => ({
+                line: lg.lane.line,
+                style: lg.lane.effectiveStyle,
+                widthPx: lg.lane.widthPx,
+                d: sliceOffsetPrimitivesRangeToSvgD(
+                  lg.offsetPrimitives,
+                  comp.totalCenterLength,
+                  comp.closed,
+                  upper.s - maxLowerSpan,
+                  upper.s + maxLowerSpan
+                ),
+              }))
+              .filter((item) => Boolean(item.d));
+            if (compositeLanes.length > 0) {
+              flatPatches.push({
+                crossingKey: c.key,
+                line,
+                d: '',
+                compositeLanes,
+              });
+            }
+          } else {
+            const patchD = slicePrimitivesRangeToSvgD(
+              upper.primitives,
+              upper.totalLength,
+              upper.closed,
+              upper.s - maxLowerSpan,
+              upper.s + maxLowerSpan
+            );
+            if (patchD) {
+              flatPatches.push({
+                crossingKey: c.key,
+                line,
+                override: upper.override,
+                widthOverride: upper.widthOverride,
+                d: patchD,
+              });
+            }
           }
         }
       }
@@ -657,10 +798,7 @@ export function buildCrossingRenderPlan(
         const span = lower.strokeWidthPx / (2 * sinTheta) + 3.5;
         if (span > bridgeHalfSpan) bridgeHalfSpan = span;
       }
-      bridgeHalfSpan = Math.max(
-        11,
-        Math.min(34, bridgeHalfSpan)
-      );
+      bridgeHalfSpan = Math.max(11, Math.min(44, bridgeHalfSpan));
 
       const u = upper.tangent;
       const n: Vec2 = { x: -u.y, y: u.x };
@@ -693,7 +831,7 @@ export function buildCrossingRenderPlan(
       bridgeWings.push({
         crossingKey: c.key,
         pathsD: [buildWingSide(1), buildWingSide(-1)],
-        color: '#334155',
+        color: wingColor,
       });
     }
   }

@@ -1067,8 +1067,191 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const nextLines = { ...prev.lines };
         delete nextLines[lineId];
 
+        const removedLaneIds = new Set<string>();
+        const nextTemplates: ProjectData['compositeTemplates'] = {};
+        const demotedTemplateFallbackLine = new Map<string, string>();
+        let templatesChanged = false;
+
+        const remapAlignment = (
+          alignment: 'center' | 'left-edge' | 'right-edge' | 'lane',
+          alignmentLaneIndex: number | undefined,
+          oldLanes: { id: string }[],
+          keptLanes: { id: string }[]
+        ): {
+          alignment: 'center' | 'left-edge' | 'right-edge' | 'lane';
+          alignmentLaneIndex?: number;
+        } => {
+          if (alignment !== 'lane') {
+            return { alignment, alignmentLaneIndex: undefined };
+          }
+          const idx = alignmentLaneIndex ?? 0;
+          const anchorLane = oldLanes[idx];
+          if (!anchorLane) {
+            return { alignment: 'center', alignmentLaneIndex: undefined };
+          }
+          const nextIdx = keptLanes.findIndex((lane) => lane.id === anchorLane.id);
+          if (nextIdx === -1) {
+            return { alignment: 'center', alignmentLaneIndex: undefined };
+          }
+          return { alignment: 'lane', alignmentLaneIndex: nextIdx };
+        };
+
+        for (const [tid, tpl] of Object.entries(prev.compositeTemplates ?? {})) {
+          const keptLanes = tpl.lanes.filter((lane) => {
+            if (lane.lineId === lineId) {
+              removedLaneIds.add(lane.id);
+              return false;
+            }
+            return true;
+          });
+          if (keptLanes.length === tpl.lanes.length) {
+            nextTemplates[tid] = tpl;
+            continue;
+          }
+          templatesChanged = true;
+          if (keptLanes.length >= 2) {
+            const remapped = remapAlignment(
+              tpl.alignment,
+              tpl.alignmentLaneIndex,
+              tpl.lanes,
+              keptLanes
+            );
+            nextTemplates[tid] = {
+              ...tpl,
+              lanes: keptLanes,
+              alignment: remapped.alignment,
+              alignmentLaneIndex: remapped.alignmentLaneIndex,
+            };
+          } else if (keptLanes.length === 1 && nextLines[keptLanes[0].lineId]) {
+            demotedTemplateFallbackLine.set(tid, keptLanes[0].lineId);
+          }
+        }
+
         const nextPaths: ProjectData['paths'] = {};
         for (const [pid, path] of Object.entries(prev.paths)) {
+          const isLinkedTemplate =
+            Boolean(path.compositeTemplateId) && !path.compositeDetached;
+
+          if (isLinkedTemplate && path.compositeTemplateId) {
+            const survivingTpl = nextTemplates[path.compositeTemplateId];
+            if (survivingTpl) {
+              const firstLaneLineId = survivingTpl.lanes[0]?.lineId;
+              const nextLineId =
+                path.lineId === lineId && firstLaneLineId
+                  ? firstLaneLineId
+                  : path.lineId;
+              const override = path.compositeAlignmentOverride;
+              const prevTpl = prev.compositeTemplates?.[path.compositeTemplateId];
+              let nextOverride = override;
+              if (
+                override &&
+                override.alignment === 'lane' &&
+                prevTpl &&
+                prevTpl.lanes.length !== survivingTpl.lanes.length
+              ) {
+                const remapped = remapAlignment(
+                  override.alignment,
+                  override.alignmentLaneIndex,
+                  prevTpl.lanes,
+                  survivingTpl.lanes
+                );
+                nextOverride = {
+                  ...override,
+                  alignment: remapped.alignment,
+                  alignmentLaneIndex: remapped.alignmentLaneIndex,
+                };
+              }
+              nextPaths[pid] = {
+                ...path,
+                lineId: nextLineId,
+                ...(nextOverride !== override
+                  ? { compositeAlignmentOverride: nextOverride }
+                  : {}),
+              };
+            } else {
+              const fallbackLineId = demotedTemplateFallbackLine.get(
+                path.compositeTemplateId
+              );
+              if (fallbackLineId && nextLines[fallbackLineId]) {
+                const {
+                  compositeTemplateId: _tid,
+                  compositeDetached: _det,
+                  composite: _comp,
+                  compositeReversed: _rev,
+                  compositeAlignmentOverride: _align,
+                  ...rest
+                } = path;
+                nextPaths[pid] = {
+                  ...rest,
+                  lineId: fallbackLineId,
+                };
+              }
+            }
+            continue;
+          }
+
+          if (path.composite) {
+            const keptLanes = path.composite.lanes.filter((lane) => {
+              if (lane.lineId === lineId) {
+                removedLaneIds.add(lane.id);
+                return false;
+              }
+              return true;
+            });
+            if (keptLanes.length >= 2) {
+              const remappedSpec = remapAlignment(
+                path.composite.alignment,
+                path.composite.alignmentLaneIndex,
+                path.composite.lanes,
+                keptLanes
+              );
+              const override = path.compositeAlignmentOverride;
+              const remappedOverride =
+                override && override.alignment === 'lane'
+                  ? {
+                      ...override,
+                      ...remapAlignment(
+                        override.alignment,
+                        override.alignmentLaneIndex,
+                        path.composite.lanes,
+                        keptLanes
+                      ),
+                    }
+                  : override;
+              nextPaths[pid] = {
+                ...path,
+                lineId:
+                  path.lineId === lineId ? keptLanes[0].lineId : path.lineId,
+                composite: {
+                  ...path.composite,
+                  lanes: keptLanes,
+                  alignment: remappedSpec.alignment,
+                  alignmentLaneIndex: remappedSpec.alignmentLaneIndex,
+                },
+                ...(remappedOverride !== override
+                  ? { compositeAlignmentOverride: remappedOverride }
+                  : {}),
+              };
+            } else if (
+              keptLanes.length === 1 &&
+              nextLines[keptLanes[0].lineId]
+            ) {
+              const {
+                compositeTemplateId: _tid,
+                compositeDetached: _det,
+                composite: _comp,
+                compositeReversed: _rev,
+                compositeAlignmentOverride: _align,
+                ...rest
+              } = path;
+              nextPaths[pid] = {
+                ...rest,
+                lineId: keptLanes[0].lineId,
+              };
+            }
+            continue;
+          }
+
           if (path.lineId !== lineId) {
             nextPaths[pid] = path;
           }
@@ -1081,12 +1264,18 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             st.lineCodes &&
             Object.prototype.hasOwnProperty.call(st.lineCodes, lineId);
           const hasOrder = st.lineCodeOrder?.includes(lineId);
-          if (!hasCode && !hasOrder) continue;
+          const hasRemovedLane =
+            removedLaneIds.size > 0 &&
+            st.stoppedLaneIds?.some((lid) => removedLaneIds.has(lid));
+          if (!hasCode && !hasOrder && !hasRemovedLane) continue;
 
           stationsChanged = true;
           const nextCodes = st.lineCodes ? { ...st.lineCodes } : undefined;
           if (nextCodes) delete nextCodes[lineId];
           const nextOrder = st.lineCodeOrder?.filter((lid) => lid !== lineId);
+          const nextStopped = hasRemovedLane
+            ? st.stoppedLaneIds?.filter((lid) => !removedLaneIds.has(lid))
+            : st.stoppedLaneIds;
           nextStations[sid] = {
             ...st,
             lineCodes:
@@ -1095,6 +1284,8 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 : undefined,
             lineCodeOrder:
               nextOrder && nextOrder.length > 0 ? nextOrder : undefined,
+            stoppedLaneIds:
+              nextStopped && nextStopped.length > 0 ? nextStopped : undefined,
           };
         }
 
@@ -1102,6 +1293,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           ...prev,
           lines: nextLines,
           paths: nextPaths,
+          ...(templatesChanged ? { compositeTemplates: nextTemplates } : {}),
           crossingOverrides: pruneCrossingOverridesByPaths(
             prev.crossingOverrides,
             nextPaths
@@ -2319,6 +2511,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updater: (prev) => ({
         ...prev,
         lines: createStarterLines(),
+        compositeTemplates: {},
         paths: createShowcasePaths(),
         stations: createShowcaseStations(),
         stationGroups: createShowcaseStationGroups(),
