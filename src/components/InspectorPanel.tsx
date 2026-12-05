@@ -111,6 +111,7 @@ import {
   sortStationPassingLines,
   suggestBestLabelAnchor,
 } from '../utils/stationGeometry';
+import { resolveEffectiveLabelFontSize } from './LabelsLayer';
 
 const LABEL_ORIENTATION_OPTIONS: { value: LabelOrientation; label: string }[] = [
   { value: 'horizontal', label: '橫排' },
@@ -300,6 +301,12 @@ const LabelEditorControls: React.FC<{
   onAutoAnchor,
 }) => {
   const hasOffset = label.offsetX !== 0 || label.offsetY !== 0;
+  const isGlobalFontFixed = settings.globalLabelFontSizeMode === 'fixed';
+  const isGlobalFontScale = settings.globalLabelFontSizeMode === 'scale';
+  const isGlobalFontActive = isGlobalFontFixed || isGlobalFontScale;
+  const isFontUnlocked = Boolean(label.ignoreGlobalFontSize);
+  const isFontLockedByFixed = isGlobalFontFixed && !isFontUnlocked;
+  const effectiveFontSize = resolveEffectiveLabelFontSize(label, settings);
 
   const activeGlobalNotes: string[] = [];
   if (!settings.showStationNames) activeGlobalNotes.push('站名全域隱藏');
@@ -318,11 +325,11 @@ const LabelEditorControls: React.FC<{
       `描邊${settings.globalLabelHalo === 'on' ? '全開' : '全關'}`
     );
   }
-  if (settings.globalLabelFontSizeMode === 'scale') {
+  if (isGlobalFontScale && !isFontUnlocked) {
     activeGlobalNotes.push(
       `字級 ${Math.round(settings.globalLabelFontScale * 100)}%`
     );
-  } else if (settings.globalLabelFontSizeMode === 'fixed') {
+  } else if (isGlobalFontFixed && !isFontUnlocked) {
     activeGlobalNotes.push(`字級統一 ${settings.globalLabelFontSize.toFixed(1)}`);
   }
 
@@ -505,23 +512,111 @@ const LabelEditorControls: React.FC<{
         </button>
       </div>
 
-      {/* 字級與 Halo 寬度滑桿 */}
-      <div className="field-row">
-        <span className="field-label">站名字級</span>
-        <div className="range-group">
-          <input
-            type="range"
-            min={8}
-            max={36}
-            step={0.5}
-            value={label.fontSize}
-            onChange={(e) =>
-              onPatch({ fontSize: parseFloat(e.target.value) }, false)
-            }
-          />
-          <span className="mono-val">{label.fontSize.toFixed(1)}</span>
+      {/* 字級滑桿（全域字級啟用時附解除鎖定／獨立字級切換鈕，解鎖瞬間同步當前顯示字級無跳動） */}
+      {isGlobalFontActive ? (
+        <>
+          <div className="field-row">
+            <span className="field-label">站名字級</span>
+            <button
+              id={`btn-${idPrefix}-toggle-font-lock`}
+              type="button"
+              className={`font-lock-btn ${isFontUnlocked ? 'is-unlocked' : ''}`}
+              onClick={() => {
+                if (isFontUnlocked) {
+                  onPatch({ ignoreGlobalFontSize: false }, true);
+                } else {
+                  const snapped =
+                    Math.round(Math.min(36, Math.max(8, effectiveFontSize)) * 2) /
+                    2;
+                  onPatch(
+                    { ignoreGlobalFontSize: true, fontSize: snapped },
+                    true
+                  );
+                }
+              }}
+              title={
+                isFontUnlocked
+                  ? '本站目前使用獨立字級（正常調整全域字級時不受影響），點擊重新跟隨全域'
+                  : isGlobalFontFixed
+                    ? '目前跟隨全域統一字級，點擊解除鎖定即可單獨調整本站字級'
+                    : '目前跟隨全域等比縮放倍率，點擊解除跟隨可固定本站獨立字級'
+              }
+            >
+              {isFontUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
+              <span>
+                {isFontUnlocked
+                  ? '獨立字級'
+                  : isGlobalFontFixed
+                    ? '解除鎖定'
+                    : '跟隨倍率'}
+              </span>
+            </button>
+          </div>
+          <div className="field-row">
+            <div
+              className={`range-group range-group-full ${
+                isFontLockedByFixed ? 'is-locked' : ''
+              }`}
+              title={
+                isFontLockedByFixed
+                  ? '目前受全域統一字級鎖定，請點擊上方「解除鎖定」以單獨修改本站字級'
+                  : undefined
+              }
+            >
+              <input
+                id={`input-${idPrefix}-font-size`}
+                type="range"
+                min={8}
+                max={36}
+                step={0.5}
+                disabled={isFontLockedByFixed}
+                value={
+                  isFontLockedByFixed
+                    ? settings.globalLabelFontSize
+                    : label.fontSize
+                }
+                onChange={(e) =>
+                  onPatch({ fontSize: parseFloat(e.target.value) }, false)
+                }
+              />
+              <span
+                className="mono-val"
+                title={
+                  isGlobalFontScale && !isFontUnlocked
+                    ? `基準 ${label.fontSize.toFixed(1)} × ${Math.round(
+                        settings.globalLabelFontScale * 100
+                      )}% = 實際 ${effectiveFontSize.toFixed(1)}`
+                    : undefined
+                }
+              >
+                {isFontLockedByFixed
+                  ? settings.globalLabelFontSize.toFixed(1)
+                  : isGlobalFontScale && !isFontUnlocked
+                    ? `${label.fontSize.toFixed(1)}→${effectiveFontSize.toFixed(1)}`
+                    : label.fontSize.toFixed(1)}
+              </span>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="field-row">
+          <span className="field-label">站名字級</span>
+          <div className="range-group">
+            <input
+              id={`input-${idPrefix}-font-size`}
+              type="range"
+              min={8}
+              max={36}
+              step={0.5}
+              value={label.fontSize}
+              onChange={(e) =>
+                onPatch({ fontSize: parseFloat(e.target.value) }, false)
+              }
+            />
+            <span className="mono-val">{label.fontSize.toFixed(1)}</span>
+          </div>
         </div>
-      </div>
+      )}
 
       {label.haloEnabled && (
         <div className="field-row">
@@ -2062,6 +2157,7 @@ export const InspectorPanel: React.FC = () => {
     setActiveLineId,
     setSelection,
     updateSettings,
+    resetAllLabelFontSizeOverrides,
     addLine,
     updateLine,
     duplicateLine,
@@ -2182,6 +2278,20 @@ export const InspectorPanel: React.FC = () => {
     (mapWidgets.legend.visible ? 1 : 0) +
     (mapWidgets.titleBlock.visible ? 1 : 0) +
     (mapWidgets.northArrow.visible ? 1 : 0);
+
+  const unlockedFontLabelCount = useMemo(() => {
+    let count = 0;
+    for (const st of Object.values(stations)) {
+      if (st.label.ignoreGlobalFontSize) count += 1;
+    }
+    for (const grp of Object.values(stationGroups)) {
+      if (grp.label.ignoreGlobalFontSize) count += 1;
+    }
+    for (const tf of Object.values(transferFrames)) {
+      if (tf.label?.ignoreGlobalFontSize) count += 1;
+    }
+    return count;
+  }, [stations, stationGroups, transferFrames]);
 
   const detectedCrossings = useMemo(
     () =>
@@ -6350,6 +6460,26 @@ export const InspectorPanel: React.FC = () => {
                     ))}
                   </div>
                 </>
+              )}
+
+              {unlockedFontLabelCount > 0 && (
+                <div className="global-unlocked-bar">
+                  <span className="global-unlocked-text">
+                    <Unlock size={11} />
+                    <span>
+                      另有 <strong>{unlockedFontLabelCount}</strong> 處站名使用獨立字級
+                    </span>
+                  </span>
+                  <button
+                    id="btn-global-reattach-font-size"
+                    type="button"
+                    className="link-reset-btn"
+                    onClick={resetAllLabelFontSizeOverrides}
+                    title="將所有已解除鎖定的站名重新改回跟隨全域字級（支援 Ctrl+Z 復原）"
+                  >
+                    全部重新跟隨
+                  </button>
+                </div>
               )}
 
               <div className="field-row">

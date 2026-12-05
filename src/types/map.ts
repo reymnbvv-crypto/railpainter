@@ -175,6 +175,8 @@ export interface StationLabel {
   offsetY: number;
   orientation: LabelOrientation;
   fontSize: number;
+  /** 設為 true 時解除全域字級覆寫（統一字級／等比縮放），改依本站獨立 fontSize 渲染 */
+  ignoreGlobalFontSize?: boolean;
   bold: boolean;
   haloEnabled: boolean;
   haloWidth: number;

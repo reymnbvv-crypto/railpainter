@@ -198,14 +198,17 @@ function getBadgePillWidth(code: string, metaScale = 1): number {
   return Math.max(20, Math.round(code.length * 5.6 + 8)) * metaScale;
 }
 
-/** 依全域站名字級模式（依各站／等比縮放／統一字級）解析最終生效字級 */
-function resolveEffectiveLabelFontSize(
-  baseFontSize: number,
+/** 依全域站名字級模式（依各站／等比縮放／統一字級）與單站解除鎖定旗標解析最終生效字級 */
+export function resolveEffectiveLabelFontSize(
+  label: Pick<StationLabel, 'fontSize' | 'ignoreGlobalFontSize'>,
   settings: MapSettings
 ): number {
-  const safeBase = Number.isFinite(baseFontSize)
-    ? Math.min(36, Math.max(8, baseFontSize))
+  const safeBase = Number.isFinite(label.fontSize)
+    ? Math.min(36, Math.max(8, label.fontSize))
     : 13;
+  if (label.ignoreGlobalFontSize) {
+    return Math.round(safeBase * 10) / 10;
+  }
   if (settings.globalLabelFontSizeMode === 'fixed') {
     const fixed = Number.isFinite(settings.globalLabelFontSize)
       ? Math.min(36, Math.max(8, settings.globalLabelFontSize))
@@ -487,7 +490,7 @@ function renderHorizontalBlock(
   const hasMeta = activeBadges.length > 0 || label.icons.length > 0;
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
-  const fontSize = resolveEffectiveLabelFontSize(label.fontSize, settings);
+  const fontSize = resolveEffectiveLabelFontSize(label, settings);
   const metaScale = computeMetaScale(fontSize);
   const subFontSize = Math.max(7.5, Math.round(fontSize * 0.74 * 10) / 10);
 
@@ -587,7 +590,7 @@ function renderVerticalBlock(
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
   const chars = Array.from(label.name);
-  const fontSize = resolveEffectiveLabelFontSize(label.fontSize, settings);
+  const fontSize = resolveEffectiveLabelFontSize(label, settings);
   const metaScale = computeMetaScale(fontSize);
   const charStep = fontSize * 1.08;
   const subFontSize = Math.max(7, Math.round(fontSize * 0.7 * 10) / 10);
@@ -844,10 +847,7 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
     >
       {items.map((item) => {
         const { label } = item;
-        const effectiveFontSize = resolveEffectiveLabelFontSize(
-          label.fontSize,
-          settings
-        );
+        const effectiveFontSize = resolveEffectiveLabelFontSize(label, settings);
         const baseGap = item.kind === 'transfer-frame' ? 9 : 7;
         const gapPx = baseGap + Math.max(0, (effectiveFontSize - 13) * 0.18);
         const placement = getAnchorPlacement(item.worldBox, label.anchor, gapPx);

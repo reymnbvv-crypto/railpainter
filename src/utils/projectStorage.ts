@@ -243,6 +243,7 @@ function normalizeLabel(raw: unknown, fallbackName = '新車站'): StationLabel 
     fontSize: isFiniteNumber(raw.fontSize)
       ? Math.min(36, Math.max(8, raw.fontSize))
       : base.fontSize,
+    ...(raw.ignoreGlobalFontSize === true ? { ignoreGlobalFontSize: true } : {}),
     bold: typeof raw.bold === 'boolean' ? raw.bold : base.bold,
     haloEnabled:
       typeof raw.haloEnabled === 'boolean' ? raw.haloEnabled : base.haloEnabled,

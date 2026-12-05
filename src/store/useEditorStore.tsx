@@ -1018,6 +1018,7 @@ export interface EditorContextValue {
   setProjectSilent: (updater: (prev: ProjectData) => ProjectData) => void;
   pushHistorySnapshot: (snapshot: ProjectData) => void;
   updateSettings: (patch: Partial<MapSettings>, recordHistory?: boolean) => void;
+  resetAllLabelFontSizeOverrides: () => void;
   toggleGrid: () => void;
   /** 路線管理 CRUD */
   addLine: () => void;
@@ -1341,6 +1342,57 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     },
     []
   );
+
+  // 一鍵收回全圖所有車站／合併站／轉乘框之「獨立字級」解除鎖定狀態，重新跟隨全域字級（支援 Ctrl+Z 復原）
+  const resetAllLabelFontSizeOverrides = useCallback(() => {
+    dispatch({
+      type: 'COMMIT_PROJECT',
+      updater: (prev) => {
+        let changed = false;
+
+        const nextStations: Record<string, Station> = {};
+        for (const [sid, st] of Object.entries(prev.stations)) {
+          if (st.label.ignoreGlobalFontSize) {
+            changed = true;
+            const { ignoreGlobalFontSize: _removed, ...restLabel } = st.label;
+            nextStations[sid] = { ...st, label: restLabel };
+          } else {
+            nextStations[sid] = st;
+          }
+        }
+
+        const nextGroups: Record<string, StationGroup> = {};
+        for (const [gid, grp] of Object.entries(prev.stationGroups)) {
+          if (grp.label.ignoreGlobalFontSize) {
+            changed = true;
+            const { ignoreGlobalFontSize: _removed, ...restLabel } = grp.label;
+            nextGroups[gid] = { ...grp, label: restLabel };
+          } else {
+            nextGroups[gid] = grp;
+          }
+        }
+
+        const nextFrames: Record<string, TransferFrame> = {};
+        for (const [fid, frame] of Object.entries(prev.transferFrames)) {
+          if (frame.label?.ignoreGlobalFontSize) {
+            changed = true;
+            const { ignoreGlobalFontSize: _removed, ...restLabel } = frame.label;
+            nextFrames[fid] = { ...frame, label: restLabel };
+          } else {
+            nextFrames[fid] = frame;
+          }
+        }
+
+        if (!changed) return prev;
+        return {
+          ...prev,
+          stations: nextStations,
+          stationGroups: nextGroups,
+          transferFrames: nextFrames,
+        };
+      },
+    });
+  }, []);
 
   const toggleGrid = useCallback(() => {
     dispatch({
@@ -3755,6 +3807,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setProjectSilent,
       pushHistorySnapshot,
       updateSettings,
+      resetAllLabelFontSizeOverrides,
       toggleGrid,
       addLine,
       updateLine,
@@ -3868,6 +3921,7 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setProjectSilent,
       pushHistorySnapshot,
       updateSettings,
+      resetAllLabelFontSizeOverrides,
       toggleGrid,
       addLine,
       updateLine,
