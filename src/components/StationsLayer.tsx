@@ -8,6 +8,7 @@ import type {
 } from '../types/map';
 import {
   CANVAS_BG_LIGHT,
+  clamp,
   getCanvasPalette,
   getHexLuminance,
   GRID_UNIT,
@@ -406,11 +407,16 @@ export const StationSymbol: React.FC<{
   const neutralStroke = palette.stationNeutralStroke;
   const neutralFill = palette.stationNeutralFill;
 
-  // 共線車站：預設「圓點膠囊 (dotted-pill)」，可切換「無圓點膠囊 (clean-pill)」或退回單點 (single)
-  if (compositeLayout && compositeLayout.mode !== 'single') {
+  // 共線車站：停靠 >= 2 條軌道且非「退回單點」時，繪製與合併車站同源之貼齊圓點／無圓點膠囊
+  if (
+    compositeLayout &&
+    !compositeLayout.isSingleStoppedLane &&
+    compositeLayout.mode !== 'single'
+  ) {
     const fillLum = getHexLuminance(neutralFill);
     const {
       normalAngleDeg,
+      outerDiameter,
       pillX0,
       pillLength,
       pillThickness,
@@ -419,7 +425,7 @@ export const StationSymbol: React.FC<{
       dots,
       mode,
     } = compositeLayout;
-    const haloPad = 4.6;
+    const haloPad = Number(clamp(outerDiameter * 0.16, 3.0, 5.2).toFixed(2));
     const compHighlightStroke =
       selectionHighlightKind === 'merge'
         ? '#0D9488'
@@ -501,14 +507,27 @@ export const StationSymbol: React.FC<{
     );
   }
 
+  // 共線上實際僅停靠 1 條子軌（不論膠囊或退回單點模式）：自動偏移至該停靠軌道中心並依該軌寬等比縮放
+  const isSingleLaneComp = Boolean(compositeLayout?.isSingleStoppedLane);
+  const singleOffsetX = isSingleLaneComp
+    ? compositeLayout!.singleLaneOffsetWorldX
+    : 0;
+  const singleOffsetY = isSingleLaneComp
+    ? compositeLayout!.singleLaneOffsetWorldY
+    : 0;
+  const singleScale = isSingleLaneComp ? compositeLayout!.singleLaneWidthGrid : 1;
+  const unit = GRID_UNIT * singleScale;
+  const strokeScale =
+    singleScale === 1 ? 1 : clamp(0.45 + 0.55 * singleScale, 0.65, 1.35);
+
   const orderedLines = sortStationPassingLines(station, passingLines);
   const primaryColor = orderedLines[0]?.color ?? palette.stationStandaloneBadgeFill;
   const secondaryColor = orderedLines[1]?.color ?? null;
   const isInterchange = orderedLines.length >= 2;
   const isTerminus = station.role === 'terminus';
 
-  // 基礎 1×1 尺寸 = GRID_UNIT (32px)，依樣式微調視覺權重
-  const outerR = isTerminus ? GRID_UNIT * 0.46 : GRID_UNIT * 0.41;
+  // 基礎 1×1 尺寸 = unit（非共線或 1.0 格軌即為 GRID_UNIT = 32px），依樣式微調視覺權重
+  const outerR = isTerminus ? unit * 0.46 : unit * 0.41;
 
   const renderCoreShape = () => {
     switch (station.style) {
@@ -517,38 +536,40 @@ export const StationSymbol: React.FC<{
           <>
             {isInterchange && (
               <circle
-                r={outerR + 3}
+                r={outerR + 3 * singleScale}
                 fill={neutralFill}
                 stroke={neutralStroke}
-                strokeWidth={2.4}
+                strokeWidth={2.4 * strokeScale}
               />
             )}
             <circle
               r={outerR}
               fill={neutralFill}
               stroke={neutralStroke}
-              strokeWidth={isTerminus ? 3.4 : 2.8}
+              strokeWidth={(isTerminus ? 3.4 : 2.8) * strokeScale}
             />
           </>
         );
 
       case 'interchange-ring': {
         // 純中性雙環轉乘站：完全不受經過線路顏色或圖層順序影響，並依畫布明暗自動保持高對比
-        const ringR = isTerminus ? outerR + 2.4 : outerR + 2.0;
+        const ringR = isTerminus
+          ? outerR + 2.4 * singleScale
+          : outerR + 2.0 * singleScale;
         return (
           <>
-            <circle r={ringR + 2.6} fill={backgroundColor} />
+            <circle r={ringR + 2.6 * singleScale} fill={backgroundColor} />
             <circle
               r={ringR}
               fill={neutralFill}
               stroke={neutralStroke}
-              strokeWidth={isTerminus ? 3.4 : 3.0}
+              strokeWidth={(isTerminus ? 3.4 : 3.0) * strokeScale}
             />
             <circle
               r={ringR * 0.48}
               fill={neutralFill}
               stroke={neutralStroke}
-              strokeWidth={isTerminus ? 2.8 : 2.5}
+              strokeWidth={(isTerminus ? 2.8 : 2.5) * strokeScale}
             />
           </>
         );
@@ -559,17 +580,17 @@ export const StationSymbol: React.FC<{
           <>
             {isInterchange && (
               <circle
-                r={outerR + 3.2}
+                r={outerR + 3.2 * singleScale}
                 fill={neutralFill}
                 stroke={neutralStroke}
-                strokeWidth={2.2}
+                strokeWidth={2.2 * strokeScale}
               />
             )}
             <circle
               r={outerR}
               fill={neutralFill}
               stroke={primaryColor}
-              strokeWidth={isTerminus ? 4.2 : 3.5}
+              strokeWidth={(isTerminus ? 4.2 : 3.5) * strokeScale}
             />
             {isInterchange && secondaryColor && (
               <circle r={outerR * 0.38} fill={secondaryColor} />
@@ -584,21 +605,21 @@ export const StationSymbol: React.FC<{
               r={outerR}
               fill={primaryColor}
               stroke={palette.stationBadgeDivider}
-              strokeWidth={2.4}
+              strokeWidth={2.4 * strokeScale}
             />
             {isInterchange && (
               <circle
                 r={outerR * 0.42}
                 fill={neutralFill}
                 stroke={secondaryColor ?? neutralStroke}
-                strokeWidth={1.6}
+                strokeWidth={1.6 * strokeScale}
               />
             )}
           </>
         );
 
       case 'rounded-square': {
-        const size = isTerminus ? GRID_UNIT * 0.88 : GRID_UNIT * 0.8;
+        const size = isTerminus ? unit * 0.88 : unit * 0.8;
         return (
           <>
             <rect
@@ -606,10 +627,10 @@ export const StationSymbol: React.FC<{
               y={-size / 2}
               width={size}
               height={size}
-              rx={6}
+              rx={Math.max(2, 6 * singleScale)}
               fill={neutralFill}
               stroke={isInterchange ? neutralStroke : primaryColor}
-              strokeWidth={3}
+              strokeWidth={3 * strokeScale}
             />
             {isInterchange && (
               <rect
@@ -617,7 +638,7 @@ export const StationSymbol: React.FC<{
                 y={-size * 0.24}
                 width={size * 0.48}
                 height={size * 0.48}
-                rx={2.5}
+                rx={Math.max(1, 2.5 * singleScale)}
                 fill={primaryColor}
               />
             )}
@@ -658,7 +679,7 @@ export const StationSymbol: React.FC<{
                   ? GRID_UNIT * 1.18
                   : GRID_UNIT * 1.12;
 
-        return renderSplitBadgeBox(items, {
+        const boxEl = renderSplitBadgeBox(items, {
           width: size,
           height: size,
           rx: count <= 1 ? 7 : 6.5,
@@ -666,22 +687,28 @@ export const StationSymbol: React.FC<{
           dividerWidth: count === 2 ? 1.5 : 1.2,
           dividerColor: palette.stationBadgeDivider,
         });
+
+        return singleScale !== 1 ? (
+          <g transform={`scale(${Number(singleScale.toFixed(3))})`}>{boxEl}</g>
+        ) : (
+          boxEl
+        );
       }
 
       case 'express-hollow':
         return (
           <>
             <circle
-              r={outerR + 2}
+              r={outerR + 2 * singleScale}
               fill={neutralFill}
               stroke={primaryColor}
-              strokeWidth={2.8}
+              strokeWidth={2.8 * strokeScale}
             />
             <circle
               r={outerR * 0.56}
               fill={neutralFill}
               stroke={secondaryColor ?? neutralStroke}
-              strokeWidth={2.2}
+              strokeWidth={2.2 * strokeScale}
             />
           </>
         );
@@ -689,10 +716,10 @@ export const StationSymbol: React.FC<{
       case 'minor':
         return (
           <circle
-            r={GRID_UNIT * 0.28}
+            r={unit * 0.28}
             fill={neutralFill}
             stroke={primaryColor}
-            strokeWidth={2.6}
+            strokeWidth={2.6 * strokeScale}
           />
         );
     }
@@ -710,13 +737,14 @@ export const StationSymbol: React.FC<{
       : selectionHighlightKind === 'transfer'
         ? 'rgba(124, 58, 237, 0.18)'
         : 'none';
-  const highlightRadius =
+  const baseHighlightRadius =
     station.style === 'interchange-ring' ||
     (station.style === 'badge' && orderedLines.length >= 2)
-      ? GRID_UNIT * 0.72
-      : GRID_UNIT * 0.64;
+      ? unit * 0.72
+      : unit * 0.64;
+  const highlightRadius = Math.max(outerR + 3.6, baseHighlightRadius);
 
-  return (
+  const singleContent = (
     <>
       {renderCoreShape()}
       {isSelected && (
@@ -742,6 +770,16 @@ export const StationSymbol: React.FC<{
       )}
     </>
   );
+
+  if (isSingleLaneComp) {
+    return (
+      <g transform={`translate(${singleOffsetX}, ${singleOffsetY})`}>
+        {singleContent}
+      </g>
+    );
+  }
+
+  return singleContent;
 };
 
 export const StationsLayer: React.FC<StationsLayerProps> = ({

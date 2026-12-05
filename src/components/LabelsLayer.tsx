@@ -689,7 +689,10 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
         compositeTemplates
       );
       let worldBox: WorldBox;
-      if (compLayout && compLayout.mode !== 'single') {
+      if (
+        compLayout &&
+        (compLayout.mode !== 'single' || compLayout.isSingleStoppedLane)
+      ) {
         worldBox = compLayout.worldBox;
       } else {
         const r =

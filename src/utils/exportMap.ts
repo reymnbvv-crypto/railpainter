@@ -211,7 +211,10 @@ export function computeExportContentBounds(
         project.lines,
         project.compositeTemplates
       );
-      if (compLayout && compLayout.mode !== 'single') {
+      if (
+        compLayout &&
+        (compLayout.mode !== 'single' || compLayout.isSingleStoppedLane)
+      ) {
         minX = Math.min(minX, compLayout.worldBox.minX - 6, wx - GRID_UNIT * 2);
         minY = Math.min(minY, compLayout.worldBox.minY - 6, wy - GRID_UNIT * 1.5);
         maxX = Math.max(maxX, compLayout.worldBox.maxX + 6, wx + GRID_UNIT * 2);

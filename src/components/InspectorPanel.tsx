@@ -4269,6 +4269,7 @@ export const InspectorPanel: React.FC = () => {
               <section
                 className={`panel-section context-card ${
                   selectedStationCompositeLayout &&
+                  !selectedStationCompositeLayout.isSingleStoppedLane &&
                   selectedStationCompositeLayout.mode !== 'single'
                     ? 'is-indigo-card'
                     : ''
@@ -4276,13 +4277,16 @@ export const InspectorPanel: React.FC = () => {
               >
                 <div className="panel-heading">
                   <span>
-                    {selectedStationCompositeLayout &&
-                    selectedStationCompositeLayout.mode !== 'single'
-                      ? `編輯共線車站（${
-                          selectedStationCompositeLayout.mode === 'dotted-pill'
-                            ? '圓點膠囊'
-                            : '無圓點膠囊'
-                        }）`
+                    {selectedStationCompositeLayout
+                      ? selectedStationCompositeLayout.isSingleStoppedLane
+                        ? '編輯共線車站（單軌停靠）'
+                        : selectedStationCompositeLayout.mode !== 'single'
+                          ? `編輯共線車站（${
+                              selectedStationCompositeLayout.mode === 'dotted-pill'
+                                ? '圓點膠囊'
+                                : '無圓點膠囊'
+                            }）`
+                          : '編輯車站（1×1）'
                       : '編輯車站（1×1）'}
                     {!selectedStationCompositeLayout &&
                     selectedStationPassingLines.length >= 2
@@ -4465,45 +4469,47 @@ export const InspectorPanel: React.FC = () => {
                 {/* 共線車站專屬外觀與停靠軌道設定（當車站位於多軌共線上時顯示） */}
                 {selectedStationCompositeLayout && (
                   <div className="composite-station-box">
-                    <div className="stacked-field">
-                      <span>共線膠囊外觀</span>
-                      <div className="chip-row">
-                        {(
-                          [
-                            { value: 'dotted-pill', label: '圓點膠囊（預設）' },
-                            { value: 'clean-pill', label: '無圓點膠囊' },
-                            { value: 'single', label: '退回單點' },
-                          ] as const
-                        ).map((opt) => {
-                          const curMode =
-                            selectedStation.compositeMode ?? 'dotted-pill';
-                          return (
-                            <button
-                              key={`comp-st-mode-${opt.value}`}
-                              id={`btn-station-comp-mode-${opt.value}`}
-                              type="button"
-                              className={`mini-chip ${
-                                curMode === opt.value ? 'is-active' : ''
-                              }`}
-                              onClick={() =>
-                                updateStation(
-                                  selectedStation.id,
-                                  {
-                                    compositeMode:
-                                      opt.value === 'dotted-pill'
-                                        ? undefined
-                                        : opt.value,
-                                  },
-                                  true
-                                )
-                              }
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
+                    {!selectedStationCompositeLayout.isSingleStoppedLane && (
+                      <div className="stacked-field">
+                        <span>共線膠囊外觀</span>
+                        <div className="chip-row">
+                          {(
+                            [
+                              { value: 'dotted-pill', label: '圓點膠囊（預設）' },
+                              { value: 'clean-pill', label: '無圓點膠囊' },
+                              { value: 'single', label: '退回單點' },
+                            ] as const
+                          ).map((opt) => {
+                            const curMode =
+                              selectedStation.compositeMode ?? 'dotted-pill';
+                            return (
+                              <button
+                                key={`comp-st-mode-${opt.value}`}
+                                id={`btn-station-comp-mode-${opt.value}`}
+                                type="button"
+                                className={`mini-chip ${
+                                  curMode === opt.value ? 'is-active' : ''
+                                }`}
+                                onClick={() =>
+                                  updateStation(
+                                    selectedStation.id,
+                                    {
+                                      compositeMode:
+                                        opt.value === 'dotted-pill'
+                                          ? undefined
+                                          : opt.value,
+                                    },
+                                    true
+                                  )
+                                }
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <div className="stacked-field">
                       <div className="field-row">
@@ -4589,13 +4595,19 @@ export const InspectorPanel: React.FC = () => {
                           }
                         )}
                       </div>
+                      {selectedStationCompositeLayout.isSingleStoppedLane && (
+                        <div className="micro-tip">
+                          目前僅停靠單一軌道，自動偏移至該軌中心並以單站樣式依軌寬縮放；勾選第 2 條軌道即恢復共線膠囊。
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
 
-                {/* 8 種 1×1 車站視覺樣式（非共線站或切換至「退回單點」時顯示） */}
+                {/* 8 種 1×1 車站視覺樣式（非共線站、單軌停靠或切換至「退回單點」時顯示） */}
                 {(!selectedStationCompositeLayout ||
-                  selectedStationCompositeLayout.mode === 'single') && (
+                  selectedStationCompositeLayout.mode === 'single' ||
+                  selectedStationCompositeLayout.isSingleStoppedLane) && (
                   <div className="stacked-field">
                     <span>車站外觀樣式</span>
                     <div className="chip-row">

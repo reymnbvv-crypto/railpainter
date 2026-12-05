@@ -8,6 +8,8 @@ import type {
   RailLine,
   RailPath,
   Station,
+  StationRole,
+  StationVisualStyle,
 } from '../types/map';
 import {
   getPathEffectiveWidthGrid,
@@ -85,7 +87,60 @@ export interface CompositeStationDot {
   dotRadius: number;
 }
 
-/** 共線車站完整向量排版幾何（含自動垂直切線旋轉角、圓點清單、過站不停篩選與精準旋轉後世界外接框） */
+/** 依單一軌道像素寬度與車站層級計算與合併車站同源之貼齊膠囊幾何尺寸 */
+export interface CompositeCapsuleMetrics {
+  /** 視覺外徑（含雙側外框，1.0 格普通站嚴格等於 GROUP_OUTER_DIAMETER = 29.44px） */
+  outerDiameter: number;
+  /** 外框描邊寬度（1.0 格普通站嚴格等於 GROUP_BORDER_WIDTH = 3.2px） */
+  strokeWidth: number;
+  /** SVG 中心線厚度（outerDiameter - strokeWidth） */
+  pillThickness: number;
+  /** 端點半圓半徑（pillThickness / 2） */
+  pillRadius: number;
+  /** 扣除雙側外框後之純白內圓半徑 */
+  innerRadius: number;
+  /** 內部路線色圓點半徑（1.0 格普通站嚴格等於 6.8px） */
+  dotRadius: number;
+}
+
+/**
+ * 計算與合併車站（StationGroup）完全同源之貼齊膠囊尺寸：
+ * - 外徑 = 0.92 × 軌寬（再乘上 minor/normal/terminus 層級倍率），貼齊軌道不外凸
+ * - 1.0 格普通站精準對齊 GROUP_OUTER_DIAMETER (29.44px)、GROUP_BORDER_WIDTH (3.2px)、圓點 r = 6.8px
+ * - 0.4 ~ 1.5 格自動平滑等比縮放
+ */
+export function computeCompositeCapsuleMetrics(
+  laneWidthPx: number,
+  role: StationRole = 'normal',
+  style: StationVisualStyle = 'circle-black'
+): CompositeCapsuleMetrics {
+  const isMinor = style === 'minor';
+  const isTerminus = role === 'terminus';
+  const roleScale = isMinor ? 0.78 : isTerminus ? 1.07 : 1.0;
+  const safeLanePx = Math.max(GRID_UNIT * 0.35, laneWidthPx);
+
+  const outerDiameter = Number(
+    clamp(safeLanePx * 0.92 * roleScale, 10.5, safeLanePx * 1.04).toFixed(2)
+  );
+  const strokeWidth = Number(
+    clamp(0.95 + outerDiameter * 0.0764, 1.75, 4.4).toFixed(2)
+  );
+  const pillThickness = Number(Math.max(4, outerDiameter - strokeWidth).toFixed(2));
+  const pillRadius = Number((pillThickness / 2).toFixed(2));
+  const innerRadius = Number(Math.max(2, (outerDiameter - strokeWidth * 2) / 2).toFixed(2));
+  const dotRadius = Number(Math.max(2.1, innerRadius * 0.59).toFixed(2));
+
+  return {
+    outerDiameter,
+    strokeWidth,
+    pillThickness,
+    pillRadius,
+    innerRadius,
+    dotRadius,
+  };
+}
+
+/** 共線車站完整向量排版幾何（含自動垂直切線旋轉角、圓點清單、單軌停靠偏移與精準旋轉後世界外接框） */
 export interface CompositeStationLayout {
   pathId: string;
   spec: ResolvedCompositeSpec;
@@ -96,13 +151,25 @@ export interface CompositeStationLayout {
   stoppedLanes: ResolvedCompositeLane[];
   /** 是否處於部分軌道停靠（過站不停）模式 */
   hasBypassLanes: boolean;
+  /** 實際僅停靠單一子軌（自動改繪單站樣式並偏移至該子軌中心、依該軌寬等比縮放） */
+  isSingleStoppedLane: boolean;
+  /** 單軌停靠時相對於車站邏輯座標之世界像素偏移量 */
+  singleLaneOffsetWorldX: number;
+  singleLaneOffsetWorldY: number;
+  /** 單軌停靠時所停靠子軌之寬度（單位：格） */
+  singleLaneWidthGrid: number;
+  /** 右手單位法向量（與軌道切線垂直，供展開實體子軌錨點使用） */
+  normalX: number;
+  normalY: number;
   /** 右手法向角度（度）：膠囊局部 +X 軸沿此角對齊共線法向，自動垂直 0°/90°/±45° 軌道 */
   normalAngleDeg: number;
+  /** 膠囊視覺外徑（含外框，px） */
+  outerDiameter: number;
   /** 膠囊起訖 X（局部旋轉座標，px） */
   pillX0: number;
   pillX1: number;
   pillLength: number;
-  /** 膠囊厚度（沿軌道切線方向，px）與圓角半徑 */
+  /** 膠囊中心線厚度（沿軌道切線方向，px）與圓角半徑 */
   pillThickness: number;
   pillRadius: number;
   strokeWidth: number;
@@ -121,7 +188,8 @@ function normVec(dx: number, dy: number): { x: number; y: number } {
  * 解析位於共線路徑上之車站膠囊幾何：
  * - 若車站同時座落於多條共線端點交界（例如三線縮兩線分岔站），優先涵蓋可見子軌數最多／最寬者
  * - 自動貼合 0° / 90° / ±45° 軌道切線法向（位於折角頂點時自動採角平分線法向）
- * - 支援圓點膠囊（預設）、無圓點膠囊、單點退回，以及勾選停靠軌道（快慢車過站不停）
+ * - 膠囊外徑、框線與圓點全面對齊合併車站貼齊比例（端點圓弧與最外停靠圓點嚴格同心）
+ * - 若僅停靠 1 條子軌，自動標記 isSingleStoppedLane 退回單站樣式並偏移至該軌中心
  */
 export function resolveCompositeStationLayout(
   station: Pick<Station, 'x' | 'y' | 'role' | 'style' | 'compositeMode' | 'stoppedLaneIds'>,
@@ -197,6 +265,8 @@ export function resolveCompositeStationLayout(
   const nR = { x: -tangent.y, y: tangent.x };
   const normalAngleRad = Math.atan2(nR.y, nR.x);
   const normalAngleDeg = (normalAngleRad * 180) / Math.PI;
+  const cosA = Math.cos(normalAngleRad);
+  const sinA = Math.sin(normalAngleRad);
 
   // 解析實際停靠軌道（支援快慢車過站不停；無設定或全數失效時預設全軌停靠）
   const stopSet =
@@ -210,63 +280,118 @@ export function resolveCompositeStationLayout(
   const stoppedLanes =
     matchedStopped.length > 0 ? matchedStopped : visibleLanes;
   const hasBypassLanes = stoppedLanes.length < visibleLanes.length;
+  const isSingleStoppedLane = stoppedLanes.length === 1;
 
   const mode: CompositeStationMode = station.compositeMode ?? 'dotted-pill';
   const isTerminus = station.role === 'terminus';
-  const isMinor = station.style === 'minor';
 
-  const pillThickness = isMinor ? 14 : isTerminus ? 21 : 18;
-  const pillRadius = pillThickness / 2;
-  const strokeWidth = isMinor ? 2.1 : isTerminus ? 3.0 : 2.6;
-
-  let minEdgePx = Infinity;
-  let maxEdgePx = -Infinity;
+  // 依停靠子軌寬度計算貼齊膠囊參考寬度（等寬時即為子軌寬；混寬時以平均寬度並限制不於細外軌過度突出）
   let minCenterPx = Infinity;
   let maxCenterPx = -Infinity;
+  let sumWidthPx = 0;
+  let firstLane = stoppedLanes[0];
+  let lastLane = stoppedLanes[stoppedLanes.length - 1];
   for (const lane of stoppedLanes) {
-    minEdgePx = Math.min(minEdgePx, lane.offsetPx - lane.widthPx / 2);
-    maxEdgePx = Math.max(maxEdgePx, lane.offsetPx + lane.widthPx / 2);
-    minCenterPx = Math.min(minCenterPx, lane.offsetPx);
-    maxCenterPx = Math.max(maxCenterPx, lane.offsetPx);
+    sumWidthPx += lane.widthPx;
+    if (lane.offsetPx < minCenterPx) {
+      minCenterPx = lane.offsetPx;
+      firstLane = lane;
+    }
+    if (lane.offsetPx > maxCenterPx) {
+      maxCenterPx = lane.offsetPx;
+      lastLane = lane;
+    }
   }
+  const avgWidthPx = sumWidthPx / stoppedLanes.length;
+  const minOuterWidthPx = Math.min(firstLane.widthPx, lastLane.widthPx);
+  const refLaneWidthPx = isSingleStoppedLane
+    ? firstLane.widthPx
+    : Math.min(avgWidthPx, minOuterWidthPx * 1.12);
 
-  const endPad = isTerminus ? 3.2 : 2.5;
-  const pillX0 = Math.min(minEdgePx - endPad, minCenterPx - pillRadius);
-  const pillX1 = Math.max(maxEdgePx + endPad, maxCenterPx + pillRadius);
+  const metrics = computeCompositeCapsuleMetrics(
+    refLaneWidthPx,
+    station.role,
+    station.style
+  );
+  const { outerDiameter, strokeWidth, pillThickness, pillRadius } = metrics;
+
+  // 膠囊兩端半圓與最外停靠圓點中心嚴格同心（與合併車站 computePillGeometry 相同幾何）
+  const pillX0 = minCenterPx - pillRadius;
+  const pillX1 = maxCenterPx + pillRadius;
   const pillLength = Math.max(pillThickness, pillX1 - pillX0);
 
-  // 每顆圓點半徑依該軌道寬度縮放並受膠囊內徑限制，0.40 格下限保證點間留白清晰不互撞
-  const maxDotInsidePill = Math.max(3.2, pillRadius - strokeWidth * 0.65 - 2.1);
+  // 膠囊內圓點尺寸統一協調，並受相鄰停靠軌中心距保護絕不互撞
+  let minAdjSpacing = Infinity;
+  for (let i = 1; i < stoppedLanes.length; i++) {
+    minAdjSpacing = Math.min(
+      minAdjSpacing,
+      Math.abs(stoppedLanes[i].offsetPx - stoppedLanes[i - 1].offsetPx)
+    );
+  }
+  const uniformDotRadius = Number(
+    Math.min(
+      metrics.dotRadius,
+      Number.isFinite(minAdjSpacing)
+        ? Math.max(2.0, minAdjSpacing * 0.36)
+        : metrics.dotRadius
+    ).toFixed(2)
+  );
   const dots: CompositeStationDot[] = stoppedLanes.map((lane) => ({
     laneId: lane.id,
     lineId: lane.lineId,
     color: lane.line.color,
     offsetPx: lane.offsetPx,
-    dotRadius: Number(
-      Math.min(maxDotInsidePill, Math.max(3.4, lane.widthPx * 0.3)).toFixed(2)
-    ),
+    dotRadius: uniformDotRadius,
   }));
 
-  // 精準計算旋轉後圓角膠囊於世界座標中的 AABB 外接框（零誤差覆蓋 ±45° 旋轉）
   const wx = station.x * GRID_UNIT;
   const wy = station.y * GRID_UNIT;
-  const localCenter = (pillX0 + pillX1) / 2;
-  const halfLen = pillLength / 2;
-  const halfCap = pillRadius + strokeWidth / 2;
-  const segHalf = Math.max(0, halfLen - pillRadius);
-  const cosA = Math.cos(normalAngleRad);
-  const sinA = Math.sin(normalAngleRad);
-  const worldCenterX = wx + localCenter * cosA;
-  const worldCenterY = wy + localCenter * sinA;
-  const halfExtentX = segHalf * Math.abs(cosA) + halfCap + 1.5;
-  const halfExtentY = segHalf * Math.abs(sinA) + halfCap + 1.5;
+  const singleLaneOffsetWorldX = isSingleStoppedLane
+    ? Number((firstLane.offsetPx * cosA).toFixed(2))
+    : 0;
+  const singleLaneOffsetWorldY = isSingleStoppedLane
+    ? Number((firstLane.offsetPx * sinA).toFixed(2))
+    : 0;
+  const singleLaneWidthGrid = isSingleStoppedLane ? firstLane.widthGrid : 1;
 
-  const worldBox: WorldBox = {
-    minX: worldCenterX - halfExtentX,
-    maxX: worldCenterX + halfExtentX,
-    minY: worldCenterY - halfExtentY,
-    maxY: worldCenterY + halfExtentY,
-  };
+  // 精準計算世界座標 AABB 外接框（單軌停靠時以偏移後單站半徑計算；多軌膠囊以旋轉後圓角膠囊計算）
+  let worldBox: WorldBox;
+  if (isSingleStoppedLane) {
+    const rFactor =
+      station.style === 'minor'
+        ? 0.3
+        : station.style === 'interchange-ring'
+          ? isTerminus
+            ? 0.6
+            : 0.56
+          : isTerminus
+            ? 0.5
+            : 0.46;
+    const halfR = firstLane.widthPx * rFactor + 1.5;
+    const cx = wx + singleLaneOffsetWorldX;
+    const cy = wy + singleLaneOffsetWorldY;
+    worldBox = {
+      minX: cx - halfR,
+      maxX: cx + halfR,
+      minY: cy - halfR,
+      maxY: cy + halfR,
+    };
+  } else {
+    const localCenter = (pillX0 + pillX1) / 2;
+    const halfLen = pillLength / 2;
+    const halfCap = outerDiameter / 2;
+    const segHalf = Math.max(0, halfLen - pillRadius);
+    const worldCenterX = wx + localCenter * cosA;
+    const worldCenterY = wy + localCenter * sinA;
+    const halfExtentX = segHalf * Math.abs(cosA) + halfCap + 1.5;
+    const halfExtentY = segHalf * Math.abs(sinA) + halfCap + 1.5;
+    worldBox = {
+      minX: worldCenterX - halfExtentX,
+      maxX: worldCenterX + halfExtentX,
+      minY: worldCenterY - halfExtentY,
+      maxY: worldCenterY + halfExtentY,
+    };
+  }
 
   return {
     pathId: path.id,
@@ -275,7 +400,14 @@ export function resolveCompositeStationLayout(
     allVisibleLanes: visibleLanes,
     stoppedLanes,
     hasBypassLanes,
+    isSingleStoppedLane,
+    singleLaneOffsetWorldX,
+    singleLaneOffsetWorldY,
+    singleLaneWidthGrid,
+    normalX: nR.x,
+    normalY: nR.y,
     normalAngleDeg,
+    outerDiameter,
     pillX0,
     pillX1,
     pillLength,
