@@ -100,7 +100,7 @@ import {
   getContrastTextColor,
   getStationGroupMembers,
   getTransferFrameTargetsData,
-  isCollinearPoints,
+  resolveStationGroupGeometry,
   suggestBestBoxLabelAnchor,
 } from '../utils/groupGeometry';
 import {
@@ -2230,10 +2230,36 @@ export const InspectorPanel: React.FC = () => {
   const selectedGroupMembers = selectedGroup
     ? getStationGroupMembers(selectedGroup, stations)
     : [];
-  const selectedGroupIsPill = selectedGroup
-    ? selectedGroup.shapeMode === 'auto-pill' &&
-      isCollinearPoints(selectedGroupMembers)
-    : false;
+  const selectedGroupGeometry = selectedGroup
+    ? resolveStationGroupGeometry(
+        selectedGroup,
+        stations,
+        paths,
+        lines,
+        compositeTemplates
+      )
+    : null;
+  const selectedGroupIsPill = Boolean(selectedGroupGeometry?.pill);
+  const selectedGroupCompositeMembers = selectedGroup
+    ? selectedGroupMembers
+        .map((member) => ({
+          station: member,
+          layout: resolveCompositeStationLayout(
+            member,
+            paths,
+            lines,
+            compositeTemplates
+          ),
+        }))
+        .filter(
+          (
+            item
+          ): item is {
+            station: (typeof selectedGroupMembers)[number];
+            layout: NonNullable<ReturnType<typeof resolveCompositeStationLayout>>;
+          } => Boolean(item.layout)
+        )
+    : [];
   const selectedGroupMemberPassingMap = (() => {
     const map = new Map<string, RailLine[]>();
     if (!selectedGroup) return map;
@@ -2280,7 +2306,14 @@ export const InspectorPanel: React.FC = () => {
       ? transferFrames[state.selection.transferFrameIds[0]] ?? null
       : null;
   const selectedFrameTargets = selectedTransferFrame
-    ? getTransferFrameTargetsData(selectedTransferFrame, stations, stationGroups)
+    ? getTransferFrameTargetsData(
+        selectedTransferFrame,
+        stations,
+        stationGroups,
+        paths,
+        lines,
+        compositeTemplates
+      )
     : [];
 
   // 轉乘框工具 (T) 候選對象 ID（合併站群優先）
@@ -4099,8 +4132,13 @@ export const InspectorPanel: React.FC = () => {
               <section className="panel-section context-card">
                 <div className="panel-heading">
                   <span>
-                    合併車站（{selectedGroupMembers.length} 連站 ·{' '}
-                    {selectedGroupIsPill ? '平滑膠囊' : '純向量聯集'}）
+                    合併車站（{selectedGroupMembers.length} 連站
+                    {selectedGroupGeometry &&
+                    selectedGroupGeometry.anchors.length >
+                      selectedGroupMembers.length
+                      ? ` · ${selectedGroupGeometry.anchors.length} 軌`
+                      : ''}{' '}
+                    · {selectedGroupIsPill ? '平滑膠囊' : '純向量聯集'}）
                   </span>
                   <button
                     type="button"
@@ -4160,6 +4198,108 @@ export const InspectorPanel: React.FC = () => {
                   </div>
                 ) : (
                   <span className="micro-tip">多連獨立站（尚未壓於路線上）</span>
+                )}
+
+                {/* 若合併站群內含共線成員站，直接提供各共線成員之停靠軌道快速切換（免解散重併） */}
+                {selectedGroupCompositeMembers.length > 0 && (
+                  <div className="composite-station-box">
+                    {selectedGroupCompositeMembers.map(
+                      ({ station: memberSt, layout: compLayout }, mIdx) => {
+                        const activeSet = new Set(
+                          compLayout.stoppedLanes.map((sl) => sl.id)
+                        );
+                        return (
+                          <div
+                            key={`grp-comp-${memberSt.id}`}
+                            className="stacked-field"
+                          >
+                            <div className="field-row">
+                              <span>
+                                共線成員
+                                {selectedGroupCompositeMembers.length > 1
+                                  ? ` #${mIdx + 1}`
+                                  : ''}
+                                停靠軌道
+                              </span>
+                              {compLayout.hasBypassLanes && (
+                                <button
+                                  type="button"
+                                  className="link-reset-btn"
+                                  onClick={() =>
+                                    updateStation(
+                                      memberSt.id,
+                                      { stoppedLaneIds: undefined },
+                                      true
+                                    )
+                                  }
+                                >
+                                  全軌停靠
+                                </button>
+                              )}
+                            </div>
+                            <div className="chip-row">
+                              {compLayout.allVisibleLanes.map((lane, idx) => {
+                                const isStopped = activeSet.has(lane.id);
+                                const isLastStopped =
+                                  isStopped && activeSet.size <= 1;
+
+                                const handleToggleLane = () => {
+                                  if (isLastStopped) return;
+                                  const nextSet = new Set(activeSet);
+                                  if (isStopped) nextSet.delete(lane.id);
+                                  else nextSet.add(lane.id);
+
+                                  const allChecked =
+                                    compLayout.allVisibleLanes.every((l) =>
+                                      nextSet.has(l.id)
+                                    );
+                                  updateStation(
+                                    memberSt.id,
+                                    {
+                                      stoppedLaneIds: allChecked
+                                        ? undefined
+                                        : Array.from(nextSet),
+                                    },
+                                    true
+                                  );
+                                };
+
+                                return (
+                                  <button
+                                    key={`grp-stop-lane-${memberSt.id}-${lane.id}`}
+                                    type="button"
+                                    className={`composite-stop-chip ${
+                                      isStopped ? 'is-stopped' : 'is-bypass'
+                                    }`}
+                                    disabled={isLastStopped}
+                                    title={
+                                      isLastStopped
+                                        ? '至少須保留一條停靠軌道'
+                                        : isStopped
+                                          ? '點擊設為過站不停（合併膠囊將自動排除此軌）'
+                                          : '點擊恢復於此站停靠'
+                                    }
+                                    onClick={handleToggleLane}
+                                  >
+                                    <span
+                                      className="composite-line-dot"
+                                      style={{ backgroundColor: lane.line.color }}
+                                    />
+                                    <span>
+                                      #{idx + 1} {lane.line.code || lane.line.name}
+                                    </span>
+                                    <span className="composite-stop-flag">
+                                      {isStopped ? '停' : '過'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      }
+                    )}
+                  </div>
                 )}
 
                 {/* 內部呈現三樣式 */}
@@ -4236,7 +4376,9 @@ export const InspectorPanel: React.FC = () => {
                   }
                   onAutoAnchor={() => {
                     const bestAnchor = suggestBestBoxLabelAnchor(
-                      selectedGroupMembers,
+                      selectedGroupGeometry
+                        ? selectedGroupGeometry.anchors
+                        : selectedGroupMembers,
                       paths
                     );
                     updateStationGroupLabel(

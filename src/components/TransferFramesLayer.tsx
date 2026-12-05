@@ -1,6 +1,9 @@
 import React from 'react';
 import type {
+  CompositeTemplate,
   MapSettings,
+  RailLine,
+  RailPath,
   Station,
   StationGroup,
   TransferFrame,
@@ -30,6 +33,9 @@ interface TransferFramesLayerProps {
   transferFrames: Record<string, TransferFrame>;
   stations: Record<string, Station>;
   stationGroups: Record<string, StationGroup>;
+  paths?: Record<string, RailPath>;
+  lines?: Record<string, RailLine>;
+  compositeTemplates?: Record<string, CompositeTemplate>;
   settings: MapSettings;
   selectedFrameIds: string[];
   isEraserTool?: boolean;
@@ -46,6 +52,9 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
   transferFrames,
   stations,
   stationGroups,
+  paths,
+  lines,
+  compositeTemplates,
   settings,
   selectedFrameIds,
   isEraserTool = false,
@@ -67,7 +76,14 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
   return (
     <g id={groupIdAttr}>
       {frameList.map((frame) => {
-        const targets = getTransferFrameTargetsData(frame, stations, stationGroups);
+        const targets = getTransferFrameTargetsData(
+          frame,
+          stations,
+          stationGroups,
+          paths,
+          lines,
+          compositeTemplates
+        );
         if (targets.length < 2) return null;
 
         const isSelected = selectedSet.has(frame.id);
@@ -76,7 +92,14 @@ export const TransferFramesLayer: React.FC<TransferFramesLayerProps> = ({
           frame.strokeColor,
           darkCanvas
         );
-        const box = computeTransferFrameWorldBounds(frame, stations, stationGroups);
+        const box = computeTransferFrameWorldBounds(
+          frame,
+          stations,
+          stationGroups,
+          paths,
+          lines,
+          compositeTemplates
+        );
         if (!box) return null;
 
         const commonHandlers = {

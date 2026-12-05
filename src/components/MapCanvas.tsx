@@ -2381,6 +2381,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             transferFrames={transferFrames}
             stations={stations}
             stationGroups={stationGroups}
+            paths={paths}
+            lines={lines}
+            compositeTemplates={compositeTemplates}
             settings={settings}
             selectedFrameIds={selection.transferFrameIds}
             isEraserTool={activeTool === 'eraser'}
@@ -2410,6 +2413,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             transferFrames={transferFrames}
             stations={stations}
             stationGroups={stationGroups}
+            paths={paths}
+            lines={lines}
+            compositeTemplates={compositeTemplates}
             settings={settings}
             selectedFrameIds={selection.transferFrameIds}
             isEraserTool={activeTool === 'eraser'}
@@ -2456,6 +2462,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             transferFrames={transferFrames}
             stations={stations}
             stationGroups={stationGroups}
+            paths={paths}
+            lines={lines}
+            compositeTemplates={compositeTemplates}
             settings={settings}
             selectedFrameIds={selection.transferFrameIds}
             isEraserTool={activeTool === 'eraser'}

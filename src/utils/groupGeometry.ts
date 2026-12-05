@@ -1,16 +1,24 @@
 import { createDefaultLabel } from '../data/presets';
 import type {
+  CompositeTemplate,
   GridPoint,
   LabelAnchor,
   ProjectData,
+  RailLine,
   RailPath,
   Station,
   StationGroup,
   TransferFrame,
   TransferFrameType,
 } from '../types/map';
-import { createId, GRID_UNIT, gridToWorld } from './grid';
+import { clamp, createId, GRID_UNIT, gridToWorld } from './grid';
 import { pointDist, projectPointToSegment } from './octilinear';
+import {
+  computeCompositeCapsuleMetrics,
+  getLinesPassingThroughPoint,
+  resolveCompositeStationLayout,
+  sortStationPassingLines,
+} from './stationGeometry';
 
 const EPS = 1e-4;
 
@@ -296,6 +304,423 @@ export function buildUnionOutlineEdges(points: GridPoint[]): Array<[number, numb
   return edges;
 }
 
+/** 合併站群展開後之單一實體停靠錨點（普通單站佔 1 點；共線站依停靠子軌展開為各自線心錨點） */
+export interface ExpandedGroupAnchor {
+  key: string;
+  sourceStationId: string;
+  sourceStation: Station;
+  laneId: string | null;
+  /** 實體網格座標 */
+  x: number;
+  y: number;
+  /** 世界像素座標 */
+  wx: number;
+  wy: number;
+  /** 此錨點實際對應之可見路線（已排序；共線展開後單一錨點精準對應單一條子軌路線） */
+  passingLines: RailLine[];
+  /** 此錨點所在軌道寬度（單位：格） */
+  laneWidthGrid: number;
+  /** 視覺外徑（含雙側外框，px） */
+  outerDiameter: number;
+  /** 內部路線色圓點半徑（px） */
+  dotRadius: number;
+}
+
+/** 合併站群展開共線子軌後之完整向量渲染幾何 */
+export interface ResolvedStationGroupGeometry {
+  members: Station[];
+  anchors: ExpandedGroupAnchor[];
+  /** 是否至少包含一座共線成員站（且展開子軌） */
+  hasCompositeMembers: boolean;
+  /** 群組外框統一筆劃寬度（px；純 1×1 合併站嚴格等於 GROUP_BORDER_WIDTH = 3.2px） */
+  borderWidth: number;
+  /** 僅當所有展開錨點共線且外徑一致時回傳單一平滑膠囊幾何，否則為 null（改繪純向量雙層聯集） */
+  pill: PillGeometry | null;
+  /** 非直線或混寬雙層聯集外框連通邊（索引對應 anchors） */
+  edges: Array<[number, number]>;
+  /** 涵蓋全部展開錨點與其外徑之世界座標外接矩形 */
+  worldBox: WorldBox;
+}
+
+/**
+ * 計算兩圓 (x1, y1, r1) 與 (x2, y2, r2) 之公切外切四邊形純向量 SVG path：
+ * - 等半徑時退化為嚴格平行矩形（等價圓頭粗線段）
+ * - 異半徑時以精準外切線平滑過渡；對內縮相同框寬 B 後的兩圓 (r1-B, r2-B) 切角恆等，
+ *   保證雙層聯集外框在整段過渡線上維持嚴格等寬的純向量邊框。
+ * - 若一圓已完全包覆另一圓（d <= |r1 - r2|），回傳 null。
+ */
+export function computeTwoCircleTangentQuadPath(
+  x1: number,
+  y1: number,
+  r1: number,
+  x2: number,
+  y2: number,
+  r2: number
+): string | null {
+  if (r1 <= 0.1 || r2 <= 0.1) return null;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const d = Math.hypot(dx, dy);
+  if (d <= EPS || d <= Math.abs(r1 - r2) + 0.05) return null;
+
+  const ux = dx / d;
+  const uy = dy / d;
+  const vx = -uy;
+  const vy = ux;
+  const cosA = clamp((r1 - r2) / d, -0.9999, 0.9999);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+  const n1x = cosA * ux + sinA * vx;
+  const n1y = cosA * uy + sinA * vy;
+  const n2x = cosA * ux - sinA * vx;
+  const n2y = cosA * uy - sinA * vy;
+
+  const fmt = (n: number) => Number(n.toFixed(2));
+  const p1x = fmt(x1 + r1 * n1x);
+  const p1y = fmt(y1 + r1 * n1y);
+  const p2x = fmt(x2 + r2 * n1x);
+  const p2y = fmt(y2 + r2 * n1y);
+  const p3x = fmt(x2 + r2 * n2x);
+  const p3y = fmt(y2 + r2 * n2y);
+  const p4x = fmt(x1 + r1 * n2x);
+  const p4y = fmt(y1 + r1 * n2y);
+
+  return `M ${p1x} ${p1y} L ${p2x} ${p2y} L ${p3x} ${p3y} L ${p4x} ${p4y} Z`;
+}
+
+/** 判斷點 k 是否嚴格落在線段 (i, j) 內部（避免共線多點產生多餘跳接邊） */
+function isStrictlyCollinearBetween(
+  a: GridPoint,
+  b: GridPoint,
+  mid: GridPoint
+): boolean {
+  const ab = pointDist(a, b);
+  if (ab <= 0.08) return false;
+  const am = pointDist(a, mid);
+  const mb = pointDist(mid, b);
+  if (am <= 0.05 || mb <= 0.05) return false;
+  return am + mb <= ab + 0.04;
+}
+
+/**
+ * 支援「強制共線骨幹邊」的純向量聯集連通圖建構器：
+ * 1) 先納入社群內同一共線站相鄰停靠子軌間之強制邊（確保三線中線不停也能跨接不斷裂）
+ * 2) 依序補入直交緊鄰邊（<= 1.05 格）與對角邊（<= 1.5 格，保留 L/T 俐落內角且不跳過共線中繼點）
+ * 3) 仍有未連通元件時以 Kruskal MST 補齊最短橋接邊
+ */
+export function buildUnionOutlineEdgesWithForced(
+  points: GridPoint[],
+  forcedEdges: Array<[number, number]>
+): Array<[number, number]> {
+  const n = points.length;
+  if (n <= 1) return [];
+
+  const distMatrix: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const d = pointDist(points[i], points[j]);
+      distMatrix[i][j] = d;
+      distMatrix[j][i] = d;
+    }
+  }
+
+  const edgeKeys = new Set<string>();
+  const edges: Array<[number, number]> = [];
+  const parent = Array.from({ length: n }, (_, idx) => idx);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const addEdge = (i: number, j: number) => {
+    if (i === j || i < 0 || j < 0 || i >= n || j >= n) return;
+    const a = Math.min(i, j);
+    const b = Math.max(i, j);
+    const key = `${a}:${b}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push([a, b]);
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  const hasIntermediatePoint = (i: number, j: number): boolean => {
+    for (let k = 0; k < n; k++) {
+      if (k === i || k === j) continue;
+      if (isStrictlyCollinearBetween(points[i], points[j], points[k])) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 0) 強制保留同一共線成員站之停靠子軌骨幹邊
+  for (const [i, j] of forcedEdges) {
+    addEdge(i, j);
+  }
+
+  // 1) 直交緊鄰邊（<= 1.05 格，跳過已被中繼點串聯的共線跳接）
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (distMatrix[i][j] <= 1.05 && !hasIntermediatePoint(i, j)) {
+        addEdge(i, j);
+      }
+    }
+  }
+
+  // 2) 對角相鄰邊（<= 1.5 格），保留 L/T 俐落轉角、填實 2×2 區塊且避免共線跳接
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const d = distMatrix[i][j];
+      if (d > 1.05 && d <= 1.5 && !hasIntermediatePoint(i, j)) {
+        let commonOrtho = 0;
+        for (let k = 0; k < n; k++) {
+          if (k === i || k === j) continue;
+          if (distMatrix[i][k] <= 1.05 && distMatrix[j][k] <= 1.05) {
+            commonOrtho++;
+          }
+        }
+        if (commonOrtho === 0 || commonOrtho >= 2) {
+          addEdge(i, j);
+        }
+      }
+    }
+  }
+
+  // 3) 若仍有未連通元件，以 Kruskal MST 補齊最短橋接邊
+  const remainingPairs: Array<{ i: number; j: number; d: number }> = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (find(i) !== find(j)) {
+        remainingPairs.push({ i, j, d: distMatrix[i][j] });
+      }
+    }
+  }
+  remainingPairs.sort((a, b) => a.d - b.d);
+  for (const pair of remainingPairs) {
+    if (find(pair.i) !== find(pair.j)) {
+      addEdge(pair.i, pair.j);
+    }
+  }
+
+  return edges;
+}
+
+/** 將單一車站展開為實體軌道錨點（非共線站維持 1 點；共線站依停靠子軌展開至各自軌道正中央） */
+export function expandStationToGroupAnchors(
+  st: Station,
+  paths: Record<string, RailPath>,
+  lines: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>
+): { anchors: ExpandedGroupAnchor[]; isCompositeExpanded: boolean } {
+  const compLayout = resolveCompositeStationLayout(
+    st,
+    paths,
+    lines,
+    compositeTemplates
+  );
+
+  // 位於共線上且為膠囊模式，或僅停靠單一子軌（含退回單點模式）：精準展開至各停靠子軌中心
+  if (
+    compLayout &&
+    (compLayout.mode !== 'single' || compLayout.isSingleStoppedLane)
+  ) {
+    const laneOuterDiameter = compLayout.isSingleStoppedLane
+      ? computeCompositeCapsuleMetrics(
+          compLayout.stoppedLanes[0].widthPx,
+          st.role,
+          st.style
+        ).outerDiameter
+      : compLayout.outerDiameter;
+
+    const anchors: ExpandedGroupAnchor[] = compLayout.stoppedLanes.map((lane) => {
+      const gx = st.x + lane.offsetGrid * compLayout.normalX;
+      const gy = st.y + lane.offsetGrid * compLayout.normalY;
+      return {
+        key: `${st.id}::${lane.id}`,
+        sourceStationId: st.id,
+        sourceStation: st,
+        laneId: lane.id,
+        x: gx,
+        y: gy,
+        wx: gx * GRID_UNIT,
+        wy: gy * GRID_UNIT,
+        passingLines: [lane.line],
+        laneWidthGrid: lane.widthGrid,
+        outerDiameter: laneOuterDiameter,
+        dotRadius: compLayout.dots[0]?.dotRadius ?? 6.8,
+      };
+    });
+    return { anchors, isCompositeExpanded: true };
+  }
+
+  // 非共線單站或共線手動「退回單點（多軌）」：維持 1×1 標準單一錨點
+  const rawPassing = getLinesPassingThroughPoint(
+    st,
+    paths,
+    lines,
+    0.08,
+    compositeTemplates,
+    st.stoppedLaneIds
+  );
+  const sortedPassing = sortStationPassingLines(st, rawPassing);
+  return {
+    anchors: [
+      {
+        key: st.id,
+        sourceStationId: st.id,
+        sourceStation: st,
+        laneId: null,
+        x: st.x,
+        y: st.y,
+        wx: st.x * GRID_UNIT,
+        wy: st.y * GRID_UNIT,
+        passingLines: sortedPassing,
+        laneWidthGrid: 1,
+        outerDiameter: GROUP_OUTER_DIAMETER,
+        dotRadius: 6.8,
+      },
+    ],
+    isCompositeExpanded: false,
+  };
+}
+
+/**
+ * 完整解算合併車站（StationGroup）之統一向量幾何：
+ * - 自動將群組內的共線成員展開為各停靠子軌中心錨點，徹底消除合併共線站時的錯位問題
+ * - 等外徑且全點共線時輸出單一平滑膠囊；非直線或混寬時輸出支援雙圓外切平順過渡之純向量聯集幾何
+ */
+export function resolveStationGroupGeometry(
+  group: StationGroup,
+  stations: Record<string, Station>,
+  paths: Record<string, RailPath>,
+  lines: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>
+): ResolvedStationGroupGeometry | null {
+  const members = getStationGroupMembers(group, stations);
+  if (members.length === 0) return null;
+
+  const anchors: ExpandedGroupAnchor[] = [];
+  const forcedEdges: Array<[number, number]> = [];
+  let hasCompositeMembers = false;
+
+  for (const st of members) {
+    const startIdx = anchors.length;
+    const expanded = expandStationToGroupAnchors(
+      st,
+      paths,
+      lines,
+      compositeTemplates
+    );
+    if (expanded.isCompositeExpanded) {
+      hasCompositeMembers = true;
+    }
+    for (const anchor of expanded.anchors) {
+      anchors.push(anchor);
+    }
+    // 同一共線站之相鄰停靠子軌強制連通（確保三線中線不停於合併後仍維持跨接不斷開）
+    for (let k = startIdx; k + 1 < anchors.length; k++) {
+      forcedEdges.push([k, k + 1]);
+    }
+  }
+
+  if (anchors.length === 0) return null;
+
+  let minOuterDiameter = Infinity;
+  let maxOuterDiameter = -Infinity;
+  for (const a of anchors) {
+    if (a.outerDiameter < minOuterDiameter) minOuterDiameter = a.outerDiameter;
+    if (a.outerDiameter > maxOuterDiameter) maxOuterDiameter = a.outerDiameter;
+  }
+
+  // 統一雙層外框寬度：純 1×1 站群嚴格維持 GROUP_BORDER_WIDTH (3.2px)，含細共線軌時隨最小外徑比例協調
+  const isPureStandard =
+    Math.abs(minOuterDiameter - GROUP_OUTER_DIAMETER) <= 0.05 &&
+    Math.abs(maxOuterDiameter - GROUP_OUTER_DIAMETER) <= 0.05;
+  const borderWidth = isPureStandard
+    ? GROUP_BORDER_WIDTH
+    : Number(clamp(0.95 + minOuterDiameter * 0.0764, 1.75, 4.4).toFixed(2));
+
+  // 依每個錨點之實際內徑與最近鄰距微調圓點半徑，確保混寬與細軌絕不互撞
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
+    const innerR = Math.max(2, a.outerDiameter / 2 - borderWidth);
+    let minNeighborPx = Infinity;
+    for (let j = 0; j < anchors.length; j++) {
+      if (i === j) continue;
+      const dPx = Math.hypot(a.wx - anchors[j].wx, a.wy - anchors[j].wy);
+      if (dPx > 1) minNeighborPx = Math.min(minNeighborPx, dPx);
+    }
+    const idealDotR =
+      Math.abs(a.outerDiameter - GROUP_OUTER_DIAMETER) <= 0.05 &&
+      Math.abs(borderWidth - GROUP_BORDER_WIDTH) <= 0.05
+        ? 6.8
+        : Math.min(6.8 * (a.outerDiameter / GROUP_OUTER_DIAMETER), innerR * 0.59);
+    const neighborCap = Number.isFinite(minNeighborPx)
+      ? Math.max(2.0, minNeighborPx * 0.36)
+      : idealDotR;
+    a.dotRadius = Number(
+      clamp(Math.min(idealDotR, neighborCap), 2.0, Math.max(2.0, innerR - 1.2)).toFixed(2)
+    );
+  }
+
+  const uniformOuter = maxOuterDiameter - minOuterDiameter <= 0.15;
+  const usePill = uniformOuter && isCollinearPoints(anchors);
+
+  let pill: PillGeometry | null = null;
+  if (usePill) {
+    const [pA, pB] = findExtremePair(anchors);
+    const wA = gridToWorld(pA);
+    const wB = gridToWorld(pB);
+    const cx = (wA.x + wB.x) / 2;
+    const cy = (wA.y + wB.y) / 2;
+    const dx = wB.x - wA.x;
+    const dy = wB.y - wA.y;
+    const spanPx = Math.hypot(dx, dy);
+    const angleDeg = spanPx > EPS ? (Math.atan2(dy, dx) * 180) / Math.PI : 0;
+    const centerlineDiameter = Math.max(4, minOuterDiameter - borderWidth);
+    pill = {
+      cx,
+      cy,
+      spanPx,
+      angleDeg,
+      rectWidth: spanPx + centerlineDiameter,
+      rectHeight: centerlineDiameter,
+      rx: centerlineDiameter / 2,
+      borderWidth,
+    };
+  }
+
+  const edges = usePill
+    ? []
+    : buildUnionOutlineEdgesWithForced(anchors, forcedEdges);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const a of anchors) {
+    const halfR = a.outerDiameter / 2;
+    if (a.wx - halfR < minX) minX = a.wx - halfR;
+    if (a.wx + halfR > maxX) maxX = a.wx + halfR;
+    if (a.wy - halfR < minY) minY = a.wy - halfR;
+    if (a.wy + halfR > maxY) maxY = a.wy + halfR;
+  }
+
+  return {
+    members,
+    anchors,
+    hasCompositeMembers,
+    borderWidth,
+    pill,
+    edges,
+    worldBox: { minX, maxX, minY, maxY },
+  };
+}
+
 /** 計算一組網格點的外接矩形與幾何中心 */
 export function getPointsBounds(points: GridPoint[]): GridBounds | null {
   if (points.length === 0) return null;
@@ -524,8 +949,22 @@ export function applyMergeStations(
   }
 
   const newGroupId = createId('grp');
-  const shapeMode = resolveStationGroupShapeMode(memberStations);
-  const anchor = suggestBestBoxLabelAnchor(memberStations, prev.paths);
+  const expandedAnchorPoints = memberStations.flatMap(
+    (st) =>
+      expandStationToGroupAnchors(
+        st,
+        prev.paths,
+        prev.lines,
+        prev.compositeTemplates
+      ).anchors
+  );
+  const shapeMode = resolveStationGroupShapeMode(
+    expandedAnchorPoints.length > 0 ? expandedAnchorPoints : memberStations
+  );
+  const anchor = suggestBestBoxLabelAnchor(
+    expandedAnchorPoints.length > 0 ? expandedAnchorPoints : memberStations,
+    prev.paths
+  );
   const baseLabelSource = firstAbsorbedGroup?.label ?? memberStations[0].label;
 
   const newGroup: StationGroup = {
@@ -670,10 +1109,21 @@ export function applyDeleteStationWithCleanup(
       }
     } else {
       const remainingStations = remainingIds.map((sid) => nextStations[sid]);
+      const remainingAnchors = remainingStations.flatMap(
+        (st) =>
+          expandStationToGroupAnchors(
+            st,
+            prev.paths,
+            prev.lines,
+            prev.compositeTemplates
+          ).anchors
+      );
       nextStationGroups[group.id] = {
         ...group,
         stationIds: remainingIds,
-        shapeMode: resolveStationGroupShapeMode(remainingStations),
+        shapeMode: resolveStationGroupShapeMode(
+          remainingAnchors.length > 0 ? remainingAnchors : remainingStations
+        ),
       };
     }
   }
@@ -780,11 +1230,14 @@ export interface TransferTargetInfo {
   labelName: string;
 }
 
-/** 解析單一轉乘框涵蓋之所有目標（合併站群或獨立單站）與重心 */
+/** 解析單一轉乘框涵蓋之所有目標（合併站群或獨立單站）與重心（傳入 paths/lines 時自動展開共線子軌） */
 export function getTransferFrameTargetsData(
   frame: TransferFrame,
   stations: Record<string, Station>,
-  stationGroups: Record<string, StationGroup>
+  stationGroups: Record<string, StationGroup>,
+  paths?: Record<string, RailPath>,
+  lines?: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>
 ): TransferTargetInfo[] {
   const result: TransferTargetInfo[] = [];
   for (const tid of frame.targetIds) {
@@ -792,8 +1245,26 @@ export function getTransferFrameTargetsData(
     if (group) {
       const members = getStationGroupMembers(group, stations);
       if (members.length === 0) continue;
-      const cx = members.reduce((sum, st) => sum + st.x, 0) / members.length;
-      const cy = members.reduce((sum, st) => sum + st.y, 0) / members.length;
+      let cx: number;
+      let cy: number;
+      if (paths && lines) {
+        const anchors = members.flatMap(
+          (st) =>
+            expandStationToGroupAnchors(st, paths, lines, compositeTemplates)
+              .anchors
+        );
+        cx =
+          anchors.length > 0
+            ? anchors.reduce((sum, a) => sum + a.x, 0) / anchors.length
+            : members.reduce((sum, st) => sum + st.x, 0) / members.length;
+        cy =
+          anchors.length > 0
+            ? anchors.reduce((sum, a) => sum + a.y, 0) / anchors.length
+            : members.reduce((sum, st) => sum + st.y, 0) / members.length;
+      } else {
+        cx = members.reduce((sum, st) => sum + st.x, 0) / members.length;
+        cy = members.reduce((sum, st) => sum + st.y, 0) / members.length;
+      }
       result.push({
         id: group.id,
         kind: 'group',
@@ -806,11 +1277,25 @@ export function getTransferFrameTargetsData(
 
     const st = stations[tid];
     if (st) {
+      let cx = st.x;
+      let cy = st.y;
+      if (paths && lines) {
+        const anchors = expandStationToGroupAnchors(
+          st,
+          paths,
+          lines,
+          compositeTemplates
+        ).anchors;
+        if (anchors.length > 0) {
+          cx = anchors.reduce((sum, a) => sum + a.x, 0) / anchors.length;
+          cy = anchors.reduce((sum, a) => sum + a.y, 0) / anchors.length;
+        }
+      }
       result.push({
         id: st.id,
         kind: 'station',
         memberStations: [st],
-        center: { x: st.x, y: st.y },
+        center: { x: cx, y: cy },
         labelName: st.label.name || '車站',
       });
     }
@@ -825,15 +1310,33 @@ export interface TransferFrameWorldBounds extends WorldBox {
   padPx: number;
 }
 
-/** 計算轉乘框在世界座標系中的外接矩形與圓角 */
+/** 計算轉乘框在世界座標系中的外接矩形與圓角（自動涵蓋展開後之共線子軌範圍） */
 export function computeTransferFrameWorldBounds(
   frame: TransferFrame,
   stations: Record<string, Station>,
-  stationGroups: Record<string, StationGroup>
+  stationGroups: Record<string, StationGroup>,
+  paths?: Record<string, RailPath>,
+  lines?: Record<string, RailLine>,
+  compositeTemplates?: Record<string, CompositeTemplate>
 ): TransferFrameWorldBounds | null {
-  const targets = getTransferFrameTargetsData(frame, stations, stationGroups);
+  const targets = getTransferFrameTargetsData(
+    frame,
+    stations,
+    stationGroups,
+    paths,
+    lines,
+    compositeTemplates
+  );
   const allMembers = targets.flatMap((t) => t.memberStations);
-  const bounds = getPointsBounds(allMembers);
+  const allPoints: GridPoint[] =
+    paths && lines
+      ? allMembers.flatMap((st) =>
+          expandStationToGroupAnchors(st, paths, lines, compositeTemplates).anchors.map(
+            (a) => ({ x: a.x, y: a.y })
+          )
+        )
+      : allMembers;
+  const bounds = getPointsBounds(allPoints);
   if (!bounds) return null;
 
   const padPx = Math.max(0.5, frame.padding) * GRID_UNIT;

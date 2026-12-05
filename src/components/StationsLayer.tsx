@@ -14,15 +14,10 @@ import {
   GRID_UNIT,
 } from '../utils/grid';
 import {
-  buildUnionOutlineEdges,
-  computePillGeometry,
+  computeTwoCircleTangentQuadPath,
   getContrastTextColor,
-  getPointsBounds,
-  getStationGroupMembers,
-  GROUP_BORDER_WIDTH,
-  GROUP_INNER_DIAMETER,
   GROUP_OUTER_DIAMETER,
-  isCollinearPoints,
+  resolveStationGroupGeometry,
 } from '../utils/groupGeometry';
 import {
   getLinesPassingThroughPoint,
@@ -853,6 +848,24 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
   );
   const groupList = useMemo(() => Object.values(stationGroups), [stationGroups]);
 
+  // 快取每個合併站群展開共線子軌後之統一向量幾何（同源支援平滑膠囊與混寬雙圓外切聯集）
+  const resolvedGroupById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveStationGroupGeometry>>();
+    for (const group of groupList) {
+      map.set(
+        group.id,
+        resolveStationGroupGeometry(
+          group,
+          stations,
+          paths,
+          lines,
+          compositeTemplates
+        )
+      );
+    }
+    return map;
+  }, [groupList, stations, paths, lines, compositeTemplates]);
+
   const groupHighlightStroke =
     selectionHighlightKind === 'merge'
       ? '#0D9488'
@@ -908,16 +921,13 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
         );
       })}
 
-      {/* 2. 合併車站（雙連站／多連站：直線平滑膠囊 ＋ 非直線純向量雙層聯集外框） */}
+      {/* 2. 合併車站（雙連站／多連站＋共線站展開子軌：直線平滑膠囊 ＋ 非直線／混寬純向量雙層聯集外框） */}
       {groupList.map((group) => {
-        const members = getStationGroupMembers(group, stations);
-        if (members.length === 0) return null;
+        const resolved = resolvedGroupById.get(group.id);
+        if (!resolved) return null;
 
-        // 若成員被移線帶動致不再共線，動態降級為雙層聯集法以確保輪廓不斷裂
-        const usePill =
-          group.shapeMode === 'auto-pill' && isCollinearPoints(members);
-        const pill = usePill ? computePillGeometry(members) : null;
-        const unionEdges = !usePill ? buildUnionOutlineEdges(members) : [];
+        const { members, anchors, borderWidth, pill, edges: unionEdges, worldBox } =
+          resolved;
 
         const anyMemberSelected = members.some((st) =>
           selectedStationSet.has(st.id)
@@ -925,17 +935,6 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
         const isGroupSelected =
           selectedGroupSet.has(group.id) ||
           (selectionHighlightKind === 'merge' && anyMemberSelected);
-
-        const bounds = getPointsBounds(members);
-        const halfOuter = GROUP_OUTER_DIAMETER / 2;
-        const worldBox = bounds
-          ? {
-              minX: bounds.minX * GRID_UNIT - halfOuter,
-              maxX: bounds.maxX * GRID_UNIT + halfOuter,
-              minY: bounds.minY * GRID_UNIT - halfOuter,
-              maxY: bounds.maxY * GRID_UNIT + halfOuter,
-            }
-          : null;
 
         // 預設黑白合併站膠囊於深色畫布自動反轉高對比（自訂彩色原樣保留）
         const isDefaultNeutralGroup =
@@ -949,6 +948,8 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
           palette.isDark && isDefaultNeutralGroup ? '#F1F5F9' : group.borderColor;
         const innerDividerColor =
           palette.isDark && isDefaultNeutralGroup ? '#1E293B' : '#FFFFFF';
+        const groupFillLum = getHexLuminance(effectiveGroupFill);
+        const pillHaloExpand = Number(clamp(borderWidth * 3.6, 8, 12).toFixed(2));
 
         return (
           <g
@@ -969,11 +970,11 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                 pointerEvents="none"
               >
                 <rect
-                  x={-(pill.rectWidth + 12) / 2}
-                  y={-(pill.rectHeight + 12) / 2}
-                  width={pill.rectWidth + 12}
-                  height={pill.rectHeight + 12}
-                  rx={(pill.rectHeight + 12) / 2}
+                  x={-(pill.rectWidth + pillHaloExpand) / 2}
+                  y={-(pill.rectHeight + pillHaloExpand) / 2}
+                  width={pill.rectWidth + pillHaloExpand}
+                  height={pill.rectHeight + pillHaloExpand}
+                  rx={(pill.rectHeight + pillHaloExpand) / 2}
                   fill={groupHighlightFill}
                   stroke={groupHighlightStroke}
                   strokeWidth={selectionHighlightKind === 'select' ? 2 : 2.6}
@@ -983,27 +984,34 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                 />
               </g>
             )}
-            {isGroupSelected && !pill && worldBox && (
+            {isGroupSelected && !pill && (
               <g data-export-exclude="true" pointerEvents="none">
-                {unionEdges.map(([i, j], idx) => (
-                  <line
-                    key={`hl-e-${idx}`}
-                    x1={members[i].x * GRID_UNIT}
-                    y1={members[i].y * GRID_UNIT}
-                    x2={members[j].x * GRID_UNIT}
-                    y2={members[j].y * GRID_UNIT}
-                    stroke={groupHighlightStroke}
-                    strokeWidth={GROUP_OUTER_DIAMETER + 10}
-                    strokeLinecap="round"
-                    opacity={0.22}
-                  />
-                ))}
-                {members.map((st) => (
+                {unionEdges.map(([i, j], idx) => {
+                  const a = anchors[i];
+                  const b = anchors[j];
+                  const d = computeTwoCircleTangentQuadPath(
+                    a.wx,
+                    a.wy,
+                    a.outerDiameter / 2 + 5,
+                    b.wx,
+                    b.wy,
+                    b.outerDiameter / 2 + 5
+                  );
+                  return d ? (
+                    <path
+                      key={`hl-e-${idx}`}
+                      d={d}
+                      fill={groupHighlightStroke}
+                      opacity={0.22}
+                    />
+                  ) : null;
+                })}
+                {anchors.map((a) => (
                   <circle
-                    key={`hl-c-${st.id}`}
-                    cx={st.x * GRID_UNIT}
-                    cy={st.y * GRID_UNIT}
-                    r={halfOuter + 5}
+                    key={`hl-c-${a.key}`}
+                    cx={a.wx}
+                    cy={a.wy}
+                    r={a.outerDiameter / 2 + 5}
                     fill={groupHighlightStroke}
                     opacity={0.22}
                   />
@@ -1024,7 +1032,7 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
               </g>
             )}
 
-            {/* 主外框與內填：共線平滑膠囊 vs 非共線純向量雙層聯集 */}
+            {/* 主外框與內填：共線等寬平滑膠囊 vs 非共線／混寬純向量雙層聯集（雙圓外切等框寬過渡） */}
             {pill ? (
               <g
                 transform={`translate(${pill.cx}, ${pill.cy}) rotate(${pill.angleDeg})`}
@@ -1037,56 +1045,72 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                   rx={pill.rx}
                   fill={effectiveGroupFill}
                   stroke={effectiveGroupBorder}
-                  strokeWidth={GROUP_BORDER_WIDTH}
+                  strokeWidth={pill.borderWidth}
                 />
               </g>
             ) : (
               <>
-                {/* 外框層：先統一繪製所有連線與端點圓，形成無接縫向量外輪廓 */}
+                {/* 外框層：先統一繪製雙圓外切連接四邊形與各錨點外圓，形成無接縫向量外輪廓 */}
                 <g>
-                  {unionEdges.map(([i, j], idx) => (
-                    <line
-                      key={`outer-e-${idx}`}
-                      x1={members[i].x * GRID_UNIT}
-                      y1={members[i].y * GRID_UNIT}
-                      x2={members[j].x * GRID_UNIT}
-                      y2={members[j].y * GRID_UNIT}
-                      stroke={effectiveGroupBorder}
-                      strokeWidth={GROUP_OUTER_DIAMETER}
-                      strokeLinecap="round"
-                    />
-                  ))}
-                  {members.map((st) => (
+                  {unionEdges.map(([i, j], idx) => {
+                    const a = anchors[i];
+                    const b = anchors[j];
+                    const d = computeTwoCircleTangentQuadPath(
+                      a.wx,
+                      a.wy,
+                      a.outerDiameter / 2,
+                      b.wx,
+                      b.wy,
+                      b.outerDiameter / 2
+                    );
+                    return d ? (
+                      <path
+                        key={`outer-e-${idx}`}
+                        d={d}
+                        fill={effectiveGroupBorder}
+                      />
+                    ) : null;
+                  })}
+                  {anchors.map((a) => (
                     <circle
-                      key={`outer-c-${st.id}`}
-                      cx={st.x * GRID_UNIT}
-                      cy={st.y * GRID_UNIT}
-                      r={GROUP_OUTER_DIAMETER / 2}
+                      key={`outer-c-${a.key}`}
+                      cx={a.wx}
+                      cy={a.wy}
+                      r={a.outerDiameter / 2}
                       fill={effectiveGroupBorder}
                     />
                   ))}
                 </g>
 
-                {/* 內填層：再統一疊加底色連線與圓，留下均勻俐落的純向量外框 */}
+                {/* 內填層：內縮等量 borderWidth 疊加底色外切四邊形與圓，留下嚴格等寬的純向量外框 */}
                 <g>
-                  {unionEdges.map(([i, j], idx) => (
-                    <line
-                      key={`inner-e-${idx}`}
-                      x1={members[i].x * GRID_UNIT}
-                      y1={members[i].y * GRID_UNIT}
-                      x2={members[j].x * GRID_UNIT}
-                      y2={members[j].y * GRID_UNIT}
-                      stroke={effectiveGroupFill}
-                      strokeWidth={GROUP_INNER_DIAMETER}
-                      strokeLinecap="round"
-                    />
-                  ))}
-                  {members.map((st) => (
+                  {unionEdges.map(([i, j], idx) => {
+                    const a = anchors[i];
+                    const b = anchors[j];
+                    const rA = Math.max(1.5, a.outerDiameter / 2 - borderWidth);
+                    const rB = Math.max(1.5, b.outerDiameter / 2 - borderWidth);
+                    const d = computeTwoCircleTangentQuadPath(
+                      a.wx,
+                      a.wy,
+                      rA,
+                      b.wx,
+                      b.wy,
+                      rB
+                    );
+                    return d ? (
+                      <path
+                        key={`inner-e-${idx}`}
+                        d={d}
+                        fill={effectiveGroupFill}
+                      />
+                    ) : null;
+                  })}
+                  {anchors.map((a) => (
                     <circle
-                      key={`inner-c-${st.id}`}
-                      cx={st.x * GRID_UNIT}
-                      cy={st.y * GRID_UNIT}
-                      r={GROUP_INNER_DIAMETER / 2}
+                      key={`inner-c-${a.key}`}
+                      cx={a.wx}
+                      cy={a.wy}
+                      r={Math.max(1.5, a.outerDiameter / 2 - borderWidth)}
                       fill={effectiveGroupFill}
                     />
                   ))}
@@ -1096,48 +1120,56 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
 
             {/* 內部呈現樣式：純白（不畫）／色點（show-dots）／編號徽章（show-badges） */}
             {group.innerStyle !== 'clean-white' &&
-              members.map((st) => {
-                const wx = st.x * GRID_UNIT;
-                const wy = st.y * GRID_UNIT;
-                const rawPassing = passingLinesById.get(st.id) ?? [];
-                const passingLines = sortStationPassingLines(st, rawPassing);
+              anchors.map((anchor) => {
+                const { wx, wy, sourceStation: st, passingLines, dotRadius } =
+                  anchor;
                 const primaryColor = passingLines[0]?.color ?? '#475569';
                 const secondaryColor = passingLines[1]?.color ?? null;
 
                 if (group.innerStyle === 'show-dots') {
+                  const lowContrast =
+                    Math.abs(getHexLuminance(primaryColor) - groupFillLum) <
+                    0.14;
+                  const outerMultiR = Number((dotRadius * 1.1).toFixed(2));
+                  const innerMultiR = Number((dotRadius * 0.56).toFixed(2));
                   return (
                     <g
-                      key={`dot-${st.id}`}
+                      key={`dot-${anchor.key}`}
                       transform={`translate(${wx}, ${wy})`}
                       pointerEvents="none"
                     >
                       {secondaryColor ? (
                         <>
                           <circle
-                            r={7.5}
+                            r={outerMultiR}
                             fill={primaryColor}
                             stroke={innerDividerColor}
                             strokeWidth={1.2}
                           />
                           <circle
-                            r={3.8}
+                            r={innerMultiR}
                             fill={secondaryColor}
                             stroke={innerDividerColor}
                             strokeWidth={1}
                           />
                         </>
                       ) : (
-                        <circle r={6.8} fill={primaryColor} />
+                        <circle
+                          r={dotRadius}
+                          fill={primaryColor}
+                          stroke={lowContrast ? effectiveGroupBorder : 'none'}
+                          strokeWidth={lowContrast ? 1.1 : 0}
+                        />
                       )}
                     </g>
                   );
                 }
 
-                // show-badges：於成員站點內繪製高對比圓角路線編號小徽章（同點多線亦自動分割顯示）
-                const resolved = resolveStationLineBadges(st, passingLines);
+                // show-badges：於每個實體錨點內繪製高對比圓角路線編號小徽章（細軌自動等比縮放不溢框）
+                const resolvedBadges = resolveStationLineBadges(st, passingLines);
                 const items: BadgeCellItem[] =
-                  resolved.length > 0
-                    ? resolved.map((b) => ({
+                  resolvedBadges.length > 0
+                    ? resolvedBadges.map((b) => ({
                         key: b.lineId,
                         code: b.code,
                         color: b.color,
@@ -1149,52 +1181,61 @@ export const StationsLayer: React.FC<StationsLayerProps> = ({
                           color: '#475569',
                         },
                       ];
+                const badgeScale = Math.min(
+                  1,
+                  anchor.outerDiameter / GROUP_OUTER_DIAMETER
+                );
+                const badgeEl = renderSplitBadgeBox(items, {
+                  width: items.length <= 1 ? 21 : 21.6,
+                  height:
+                    items.length <= 1 ? 17.6 : items.length === 2 ? 19.6 : 21,
+                  rx: items.length <= 1 ? 4.8 : 4.4,
+                  outerBorder: 0,
+                  dividerWidth: 1,
+                  compact: true,
+                  dividerColor: innerDividerColor,
+                });
 
                 return (
                   <g
-                    key={`badge-${st.id}`}
-                    transform={`translate(${wx}, ${wy})`}
+                    key={`badge-${anchor.key}`}
+                    transform={
+                      badgeScale < 0.99
+                        ? `translate(${wx}, ${wy}) scale(${Number(badgeScale.toFixed(3))})`
+                        : `translate(${wx}, ${wy})`
+                    }
                     pointerEvents="none"
                   >
-                    {renderSplitBadgeBox(items, {
-                      width: items.length <= 1 ? 21 : 21.6,
-                      height: items.length <= 1 ? 17.6 : items.length === 2 ? 19.6 : 21,
-                      rx: items.length <= 1 ? 4.8 : 4.4,
-                      outerBorder: 0,
-                      dividerWidth: 1,
-                      compact: true,
-                      dividerColor: innerDividerColor,
-                    })}
+                    {badgeEl}
                   </g>
                 );
               })}
 
-            {/* 橡皮擦模式下允許針對單一成員站點擊擦除（剩 < 2 站時自動解散站群） */}
+            {/* 橡皮擦模式下允許針對單一成員站（含展開後之共線各子軌）點擊擦除（剩 < 2 站時自動解散站群） */}
             {isEraserTool &&
-              members.map((st) => {
-                const wx = st.x * GRID_UNIT;
-                const wy = st.y * GRID_UNIT;
-                const isEraseHover = hoveredEraseStationId === st.id;
+              anchors.map((anchor) => {
+                const stId = anchor.sourceStationId;
+                const isEraseHover = hoveredEraseStationId === stId;
                 return (
                   <g
-                    key={`erase-slot-${st.id}`}
+                    key={`erase-slot-${anchor.key}`}
                     data-export-exclude="true"
-                    transform={`translate(${wx}, ${wy})`}
+                    transform={`translate(${anchor.wx}, ${anchor.wy})`}
                     style={{ cursor: 'pointer' }}
                     onPointerDown={
                       onStationPointerDown
-                        ? (e) => onStationPointerDown(st.id, e)
+                        ? (e) => onStationPointerDown(stId, e)
                         : undefined
                     }
                     onPointerEnter={
-                      onStationHover ? () => onStationHover(st.id) : undefined
+                      onStationHover ? () => onStationHover(stId) : undefined
                     }
                     onPointerLeave={
                       onStationHover ? () => onStationHover(null) : undefined
                     }
                   >
                     <circle
-                      r={halfOuter}
+                      r={anchor.outerDiameter / 2}
                       fill={isEraseHover ? 'rgba(225, 29, 72, 0.24)' : 'transparent'}
                       stroke={isEraseHover ? '#E11D48' : 'none'}
                       strokeWidth={isEraseHover ? 2.2 : 0}

@@ -5,6 +5,7 @@ import {
   resolvePathCompositeSpec,
 } from './compositeGeometry';
 import { getCanvasPalette, GRID_UNIT } from './grid';
+import { resolveStationGroupGeometry } from './groupGeometry';
 import { sanitizeFilename } from './projectStorage';
 import { resolveCompositeStationLayout } from './stationGeometry';
 import {
@@ -225,6 +226,21 @@ export function computeExportContentBounds(
         maxX = Math.max(maxX, wx + GRID_UNIT * 2);
         maxY = Math.max(maxY, wy + GRID_UNIT * 1.5);
       }
+      hasAny = true;
+    }
+    for (const group of Object.values(project.stationGroups ?? {})) {
+      const resolvedGroup = resolveStationGroupGeometry(
+        group,
+        project.stations,
+        project.paths,
+        project.lines,
+        project.compositeTemplates
+      );
+      if (!resolvedGroup) continue;
+      minX = Math.min(minX, resolvedGroup.worldBox.minX - 6);
+      minY = Math.min(minY, resolvedGroup.worldBox.minY - 6);
+      maxX = Math.max(maxX, resolvedGroup.worldBox.maxX + 6);
+      maxY = Math.max(maxY, resolvedGroup.worldBox.maxY + 6);
       hasAny = true;
     }
     for (const ann of Object.values(project.textAnnotations ?? {})) {

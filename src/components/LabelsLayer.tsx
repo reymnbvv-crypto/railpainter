@@ -17,10 +17,8 @@ import {
   computeTransferFrameWorldBounds,
   getContrastTextColor,
   getHiddenLabelIdsByFrames,
-  getPointsBounds,
-  getStationGroupMembers,
   getTransferFrameTargetsData,
-  GROUP_OUTER_DIAMETER,
+  resolveStationGroupGeometry,
   type WorldBox,
 } from '../utils/groupGeometry';
 import {
@@ -726,22 +724,26 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
       if (hiddenGroupIds.has(group.id)) continue;
       if (!group.label.visible || !group.label.name.trim()) continue;
 
-      const members = getStationGroupMembers(group, stations);
-      const bounds = getPointsBounds(members);
-      if (!bounds) continue;
+      const resolvedGroup = resolveStationGroupGeometry(
+        group,
+        stations,
+        paths,
+        lines,
+        compositeTemplates
+      );
+      if (!resolvedGroup) continue;
 
-      const halfOuter = GROUP_OUTER_DIAMETER / 2;
       list.push({
         kind: 'group',
         entityId: group.id,
         label: group.label,
-        worldBox: {
-          minX: bounds.minX * GRID_UNIT - halfOuter,
-          maxX: bounds.maxX * GRID_UNIT + halfOuter,
-          minY: bounds.minY * GRID_UNIT - halfOuter,
-          maxY: bounds.maxY * GRID_UNIT + halfOuter,
-        },
-        badges: resolveLineBadges(members, paths, lines, compositeTemplates),
+        worldBox: resolvedGroup.worldBox,
+        badges: resolveLineBadges(
+          resolvedGroup.members,
+          paths,
+          lines,
+          compositeTemplates
+        ),
         emphasize: true,
         isSelected: selectedGroupSet.has(group.id),
       });
@@ -752,9 +754,23 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
       if (!frame.sharedLabel || !frame.label?.visible || !frame.label.name.trim()) {
         continue;
       }
-      const box = computeTransferFrameWorldBounds(frame, stations, stationGroups);
+      const box = computeTransferFrameWorldBounds(
+        frame,
+        stations,
+        stationGroups,
+        paths,
+        lines,
+        compositeTemplates
+      );
       if (!box) continue;
-      const targets = getTransferFrameTargetsData(frame, stations, stationGroups);
+      const targets = getTransferFrameTargetsData(
+        frame,
+        stations,
+        stationGroups,
+        paths,
+        lines,
+        compositeTemplates
+      );
       const allMembers = targets.flatMap((t) => t.memberStations);
 
       list.push({
