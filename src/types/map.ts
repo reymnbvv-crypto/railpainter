@@ -21,6 +21,9 @@ export type LineWidthScale = 1 | 0.85 | 0.7 | 0.5;
 /** 全域三段式車站視覺覆寫模式：follow 依各站個別設定、on 全圖強制開啟、off 全圖強制關閉 */
 export type GlobalTriState = 'follow' | 'on' | 'off';
 
+/** 全域站名字級調整模式：follow 依各站個別設定、scale 等比縮放保留層級、fixed 全圖統一字級 */
+export type GlobalLabelFontSizeMode = 'follow' | 'scale' | 'fixed';
+
 /** 線路視覺樣式 */
 export type LineVisualStyle = 'solid' | 'striped' | 'hollow' | 'dashed';
 
@@ -311,6 +314,12 @@ export interface MapSettings {
   globalLabelBold: GlobalTriState;
   /** 全域站名外描邊 Halo 覆寫（依各站／全開／全關） */
   globalLabelHalo: GlobalTriState;
+  /** 全域站名字級模式（依各站／等比縮放／統一字級） */
+  globalLabelFontSizeMode: GlobalLabelFontSizeMode;
+  /** 全域站名字級等比縮放倍率（0.5 ~ 2.5，於 scale 模式下生效） */
+  globalLabelFontScale: number;
+  /** 全域統一站名字級（8 ~ 36，於 fixed 模式下生效） */
+  globalLabelFontSize: number;
   /** 無站交會自動顯示立體交叉高低關係開關 */
   showCrossings: boolean;
   /** 無站交會預設視覺樣式（gap 斷開縫隙 / wings 高架橋翼線） */

@@ -10,6 +10,7 @@ import type {
   CompositeTemplate,
   CrossingOverride,
   CrossingVisualStyle,
+  GlobalLabelFontSizeMode,
   GlobalTriState,
   LabelAnchor,
   LabelAuxIcon,
@@ -63,6 +64,11 @@ const VALID_COMPOSITE_STATION_MODES: CompositeStationMode[] = [
   'single',
 ];
 const VALID_GLOBAL_TRI_STATES: GlobalTriState[] = ['follow', 'on', 'off'];
+const VALID_GLOBAL_FONT_SIZE_MODES: GlobalLabelFontSizeMode[] = [
+  'follow',
+  'scale',
+  'fixed',
+];
 const VALID_CROSSING_STYLES: CrossingVisualStyle[] = ['gap', 'wings', 'flat'];
 const VALID_LINE_STYLES: LineVisualStyle[] = ['solid', 'striped', 'hollow', 'dashed'];
 const VALID_STATION_STYLES: StationVisualStyle[] = [
@@ -235,7 +241,7 @@ function normalizeLabel(raw: unknown, fallbackName = '新車站'): StationLabel 
     offsetY: isFiniteNumber(raw.offsetY) ? raw.offsetY : base.offsetY,
     orientation,
     fontSize: isFiniteNumber(raw.fontSize)
-      ? Math.min(32, Math.max(8, raw.fontSize))
+      ? Math.min(36, Math.max(8, raw.fontSize))
       : base.fontSize,
     bold: typeof raw.bold === 'boolean' ? raw.bold : base.bold,
     haloEnabled:
@@ -262,6 +268,9 @@ export function createBlankProject(): ProjectData {
       globalLineBadges: 'follow',
       globalLabelBold: 'follow',
       globalLabelHalo: 'follow',
+      globalLabelFontSizeMode: 'follow',
+      globalLabelFontScale: 1,
+      globalLabelFontSize: 13,
       showCrossings: true,
       defaultCrossingStyle: 'gap',
       crossingGap: 0.18,
@@ -354,6 +363,18 @@ export function validateAndNormalizeProject(raw: unknown): ProjectValidationResu
     )
       ? (rawSettings.globalLabelHalo as GlobalTriState)
       : 'follow',
+    globalLabelFontSizeMode: VALID_GLOBAL_FONT_SIZE_MODES.includes(
+      rawSettings.globalLabelFontSizeMode as GlobalLabelFontSizeMode
+    )
+      ? (rawSettings.globalLabelFontSizeMode as GlobalLabelFontSizeMode)
+      : 'follow',
+    globalLabelFontScale: isFiniteNumber(rawSettings.globalLabelFontScale)
+      ? Math.round(Math.min(2.5, Math.max(0.5, rawSettings.globalLabelFontScale)) * 100) /
+        100
+      : 1,
+    globalLabelFontSize: isFiniteNumber(rawSettings.globalLabelFontSize)
+      ? Math.round(Math.min(36, Math.max(8, rawSettings.globalLabelFontSize)) * 10) / 10
+      : 13,
     showCrossings:
       typeof rawSettings.showCrossings === 'boolean'
         ? rawSettings.showCrossings

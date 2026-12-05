@@ -190,8 +190,35 @@ function resolveLineBadges(
   });
 }
 
-function getBadgePillWidth(code: string): number {
-  return Math.max(20, Math.round(code.length * 5.6 + 8));
+function computeMetaScale(fontSize: number): number {
+  return Math.min(2.4, Math.max(0.72, fontSize / 13));
+}
+
+function getBadgePillWidth(code: string, metaScale = 1): number {
+  return Math.max(20, Math.round(code.length * 5.6 + 8)) * metaScale;
+}
+
+/** 依全域站名字級模式（依各站／等比縮放／統一字級）解析最終生效字級 */
+function resolveEffectiveLabelFontSize(
+  baseFontSize: number,
+  settings: MapSettings
+): number {
+  const safeBase = Number.isFinite(baseFontSize)
+    ? Math.min(36, Math.max(8, baseFontSize))
+    : 13;
+  if (settings.globalLabelFontSizeMode === 'fixed') {
+    const fixed = Number.isFinite(settings.globalLabelFontSize)
+      ? Math.min(36, Math.max(8, settings.globalLabelFontSize))
+      : 13;
+    return Math.round(fixed * 10) / 10;
+  }
+  if (settings.globalLabelFontSizeMode === 'scale') {
+    const scale = Number.isFinite(settings.globalLabelFontScale)
+      ? Math.min(2.5, Math.max(0.5, settings.globalLabelFontScale))
+      : 1;
+    return Math.round(Math.min(48, Math.max(8, safeBase * scale)) * 10) / 10;
+  }
+  return safeBase;
 }
 
 /** 四款極簡純向量附屬轉乘圖示（不使用系統 Emoji，確保匯出與跨系統一致） */
@@ -279,20 +306,21 @@ const AuxVectorIcon: React.FC<{
   );
 };
 
-/** 渲染水平排列之路線編號徽章＋附屬圖示列 */
+/** 渲染水平排列之路線編號徽章＋附屬圖示列（依站名字級溫和等比縮放） */
 function renderHorizontalMetaRow(
   badges: LineBadgeItem[],
   icons: LabelAuxIcon[],
   hAlign: HAlign,
   rowY: number,
   haloColor: string,
-  haloEnabled: boolean
+  haloEnabled: boolean,
+  metaScale = 1
 ) {
-  const pillH = 14;
-  const iconSize = 14;
-  const gap = 3;
+  const pillH = 14 * metaScale;
+  const iconSize = 14 * metaScale;
+  const gap = 3 * metaScale;
 
-  const badgeWidths = badges.map((b) => getBadgePillWidth(b.code));
+  const badgeWidths = badges.map((b) => getBadgePillWidth(b.code, metaScale));
   const totalItems = badges.length + icons.length;
   if (totalItems === 0) return null;
 
@@ -309,7 +337,7 @@ function renderHorizontalMetaRow(
   badges.forEach((b, idx) => {
     const w = badgeWidths[idx];
     const textColor = getContrastTextColor(b.color);
-    const fontSize = b.code.length >= 4 ? 7.8 : 8.5;
+    const fontSize = (b.code.length >= 4 ? 7.8 : 8.5) * metaScale;
     elements.push(
       <g key={`mb-${b.lineId}`} transform={`translate(${curX}, ${rowY})`}>
         <rect
@@ -317,10 +345,10 @@ function renderHorizontalMetaRow(
           y={0}
           width={w}
           height={pillH}
-          rx={3.6}
+          rx={3.6 * metaScale}
           fill={b.color}
           stroke={haloEnabled ? haloColor : 'none'}
-          strokeWidth={haloEnabled ? 1.4 : 0}
+          strokeWidth={haloEnabled ? 1.4 * metaScale : 0}
           paintOrder="stroke fill"
         />
         <text
@@ -355,25 +383,26 @@ function renderHorizontalMetaRow(
   return <g>{elements}</g>;
 }
 
-/** 渲染垂直堆疊之路線編號徽章＋附屬圖示（用於直排站名） */
+/** 渲染垂直堆疊之路線編號徽章＋附屬圖示（用於直排站名，依站名字級溫和等比縮放） */
 function renderVerticalMetaColumn(
   badges: LineBadgeItem[],
   icons: LabelAuxIcon[],
   colX: number,
   startY: number,
   haloColor: string,
-  haloEnabled: boolean
+  haloEnabled: boolean,
+  metaScale = 1
 ) {
-  const pillH = 14;
-  const iconSize = 14;
-  const gap = 2.5;
+  const pillH = 14 * metaScale;
+  const iconSize = 14 * metaScale;
+  const gap = 2.5 * metaScale;
   let curY = startY;
   const elements: React.ReactNode[] = [];
 
   badges.forEach((b) => {
-    const w = getBadgePillWidth(b.code);
+    const w = getBadgePillWidth(b.code, metaScale);
     const textColor = getContrastTextColor(b.color);
-    const fontSize = b.code.length >= 4 ? 7.8 : 8.5;
+    const fontSize = (b.code.length >= 4 ? 7.8 : 8.5) * metaScale;
     elements.push(
       <g
         key={`vmb-${b.lineId}`}
@@ -384,10 +413,10 @@ function renderVerticalMetaColumn(
           y={0}
           width={w}
           height={pillH}
-          rx={3.6}
+          rx={3.6 * metaScale}
           fill={b.color}
           stroke={haloEnabled ? haloColor : 'none'}
-          strokeWidth={haloEnabled ? 1.4 : 0}
+          strokeWidth={haloEnabled ? 1.4 * metaScale : 0}
           paintOrder="stroke fill"
         />
         <text
@@ -408,7 +437,7 @@ function renderVerticalMetaColumn(
 
   if (icons.length > 0) {
     const iconsTotalW =
-      icons.length * iconSize + Math.max(0, icons.length - 1) * 2.5;
+      icons.length * iconSize + Math.max(0, icons.length - 1) * gap;
     let ix = colX - iconsTotalW / 2;
     icons.forEach((icon, idx) => {
       elements.push(
@@ -420,7 +449,7 @@ function renderVerticalMetaColumn(
           size={iconSize}
         />
       );
-      ix += iconSize + 2.5;
+      ix += iconSize + gap;
     });
   }
 
@@ -458,10 +487,11 @@ function renderHorizontalBlock(
   const hasMeta = activeBadges.length > 0 || label.icons.length > 0;
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
-  const fontSize = label.fontSize;
-  const subFontSize = Math.max(9, Math.round(fontSize * 0.74 * 10) / 10);
+  const fontSize = resolveEffectiveLabelFontSize(label.fontSize, settings);
+  const metaScale = computeMetaScale(fontSize);
+  const subFontSize = Math.max(7.5, Math.round(fontSize * 0.74 * 10) / 10);
 
-  const metaH = hasMeta ? 17 : 0;
+  const metaH = hasMeta ? 17 * metaScale : 0;
   const nameH = fontSize * 1.18;
   const subH = showSub ? subFontSize * 1.24 : 0;
   const totalH = metaH + nameH + subH;
@@ -474,10 +504,11 @@ function renderHorizontalBlock(
   const subBaselineY = blockTopY + metaH + nameH + subFontSize * 0.9;
 
   const palette = getCanvasPalette(settings.backgroundColor);
-  const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
+  const haloBoost = Math.max(1, fontSize / Math.max(8, label.fontSize));
+  const baseHaloW = Math.max(1.5, (label.haloWidth || 3.5) * haloBoost);
   const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
   const haloWidth = haloEnabled ? baseHaloW : 0;
-  const subHaloWidth = haloEnabled ? Math.max(2, baseHaloW * 0.78) : 0;
+  const subHaloWidth = haloEnabled ? Math.max(1.6, baseHaloW * 0.78) : 0;
 
   return (
     <>
@@ -488,7 +519,8 @@ function renderHorizontalBlock(
           hAlign,
           metaY,
           settings.backgroundColor,
-          haloEnabled
+          haloEnabled,
+          metaScale
         )}
 
       <text
@@ -555,21 +587,23 @@ function renderVerticalBlock(
   const showSub = settings.showSubNames && Boolean(label.subName.trim());
 
   const chars = Array.from(label.name);
-  const fontSize = label.fontSize;
+  const fontSize = resolveEffectiveLabelFontSize(label.fontSize, settings);
+  const metaScale = computeMetaScale(fontSize);
   const charStep = fontSize * 1.08;
-  const subFontSize = Math.max(8.5, Math.round(fontSize * 0.7 * 10) / 10);
+  const subFontSize = Math.max(7, Math.round(fontSize * 0.7 * 10) / 10);
 
-  const badgeRowsH = activeBadges.length * 16.5;
-  const iconRowH = hasIcons ? 16.5 : 0;
-  const metaH = badgeRowsH + iconRowH + (badgeRowsH + iconRowH > 0 ? 3 : 0);
+  const badgeRowsH = activeBadges.length * (16.5 * metaScale);
+  const iconRowH = hasIcons ? 16.5 * metaScale : 0;
+  const metaH =
+    badgeRowsH + iconRowH + (badgeRowsH + iconRowH > 0 ? 3 * metaScale : 0);
   const textColH = chars.length * charStep;
   const totalH = metaH + textColH;
 
   const maxBadgeW = activeBadges.reduce(
-    (acc, b) => Math.max(acc, getBadgePillWidth(b.code)),
+    (acc, b) => Math.max(acc, getBadgePillWidth(b.code, metaScale)),
     0
   );
-  const iconRowW = hasIcons ? label.icons.length * 16.5 : 0;
+  const iconRowW = hasIcons ? label.icons.length * (16.5 * metaScale) : 0;
   const colHalfW = Math.max(fontSize * 0.65, maxBadgeW / 2, iconRowW / 2);
 
   const colX =
@@ -582,10 +616,11 @@ function renderVerticalBlock(
   const firstCharBaselineY = blockTopY + metaH + fontSize * 0.92;
 
   const palette = getCanvasPalette(settings.backgroundColor);
-  const baseHaloW = Math.max(1.5, label.haloWidth || 3.5);
+  const haloBoost = Math.max(1, fontSize / Math.max(8, label.fontSize));
+  const baseHaloW = Math.max(1.5, (label.haloWidth || 3.5) * haloBoost);
   const haloStroke = haloEnabled ? settings.backgroundColor : 'none';
   const haloWidth = haloEnabled ? baseHaloW : 0;
-  const subHaloWidth = haloEnabled ? Math.max(2, baseHaloW * 0.75) : 0;
+  const subHaloWidth = haloEnabled ? Math.max(1.6, baseHaloW * 0.75) : 0;
 
   // 英文副站名於直排中緊貼右側旋轉 90° 展開
   const subX = colX + fontSize * 0.68;
@@ -600,7 +635,8 @@ function renderVerticalBlock(
           colX,
           metaStartY,
           settings.backgroundColor,
-          haloEnabled
+          haloEnabled,
+          metaScale
         )}
 
       <text
@@ -808,7 +844,12 @@ export const LabelsLayer: React.FC<LabelsLayerProps> = ({
     >
       {items.map((item) => {
         const { label } = item;
-        const gapPx = item.kind === 'transfer-frame' ? 9 : 7;
+        const effectiveFontSize = resolveEffectiveLabelFontSize(
+          label.fontSize,
+          settings
+        );
+        const baseGap = item.kind === 'transfer-frame' ? 9 : 7;
+        const gapPx = baseGap + Math.max(0, (effectiveFontSize - 13) * 0.18);
         const placement = getAnchorPlacement(item.worldBox, label.anchor, gapPx);
         const tx = placement.ax + label.offsetX;
         const ty = placement.ay + label.offsetY;

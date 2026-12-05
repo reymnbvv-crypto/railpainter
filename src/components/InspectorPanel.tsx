@@ -45,6 +45,7 @@ import type {
   CompositeSpec,
   CompositeTemplate,
   CrossingVisualStyle,
+  GlobalLabelFontSizeMode,
   GlobalTriState,
   JunctionTurnMode,
   LabelAnchor,
@@ -214,6 +215,18 @@ const GLOBAL_TRI_STATE_OPTIONS: { value: GlobalTriState; label: string }[] = [
   { value: 'off', label: '全關' },
 ];
 
+const GLOBAL_FONT_SIZE_MODE_OPTIONS: {
+  value: GlobalLabelFontSizeMode;
+  label: string;
+}[] = [
+  { value: 'follow', label: '依各站' },
+  { value: 'scale', label: '等比縮放' },
+  { value: 'fixed', label: '統一字級' },
+];
+
+const GLOBAL_FONT_SCALE_PRESETS = [0.75, 1, 1.25, 1.5, 2];
+const GLOBAL_FONT_SIZE_PRESETS = [10, 13, 16, 22, 30];
+
 const SWATCH_GROUPS: { id: 'taipei' | 'tokyo' | 'rail'; label: string }[] = [
   { id: 'taipei', label: '北捷色' },
   { id: 'tokyo', label: '東京色' },
@@ -304,6 +317,13 @@ const LabelEditorControls: React.FC<{
     activeGlobalNotes.push(
       `描邊${settings.globalLabelHalo === 'on' ? '全開' : '全關'}`
     );
+  }
+  if (settings.globalLabelFontSizeMode === 'scale') {
+    activeGlobalNotes.push(
+      `字級 ${Math.round(settings.globalLabelFontScale * 100)}%`
+    );
+  } else if (settings.globalLabelFontSizeMode === 'fixed') {
+    activeGlobalNotes.push(`字級統一 ${settings.globalLabelFontSize.toFixed(1)}`);
   }
 
   const toggleAuxIcon = (icon: LabelAuxIcon) => {
@@ -491,8 +511,8 @@ const LabelEditorControls: React.FC<{
         <div className="range-group">
           <input
             type="range"
-            min={10}
-            max={22}
+            min={8}
+            max={36}
             step={0.5}
             value={label.fontSize}
             onChange={(e) =>
@@ -6148,6 +6168,7 @@ export const InspectorPanel: React.FC = () => {
                 {(settings.globalLineBadges !== 'follow' ||
                   settings.globalLabelBold !== 'follow' ||
                   settings.globalLabelHalo !== 'follow' ||
+                  settings.globalLabelFontSizeMode !== 'follow' ||
                   !settings.showStationNames) && (
                   <button
                     type="button"
@@ -6159,6 +6180,9 @@ export const InspectorPanel: React.FC = () => {
                           globalLineBadges: 'follow',
                           globalLabelBold: 'follow',
                           globalLabelHalo: 'follow',
+                          globalLabelFontSizeMode: 'follow',
+                          globalLabelFontScale: 1,
+                          globalLabelFontSize: 13,
                         },
                         true
                       )
@@ -6201,6 +6225,132 @@ export const InspectorPanel: React.FC = () => {
                   }
                 />
               </div>
+
+              <div className="field-row">
+                <span className="field-label">站名字級</span>
+                <div
+                  className="tri-state-control"
+                  role="group"
+                  aria-label="全域站名字級模式"
+                >
+                  {GLOBAL_FONT_SIZE_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={`g-fontsize-mode-${opt.value}`}
+                      id={`btn-global-fontsize-${opt.value}`}
+                      type="button"
+                      className={`tri-state-btn ${
+                        settings.globalLabelFontSizeMode === opt.value
+                          ? 'is-active'
+                          : ''
+                      }`}
+                      onClick={() =>
+                        updateSettings(
+                          { globalLabelFontSizeMode: opt.value },
+                          true
+                        )
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {settings.globalLabelFontSizeMode === 'scale' && (
+                <>
+                  <div className="field-row">
+                    <span className="field-label">等比縮放倍率</span>
+                    <div className="range-group">
+                      <input
+                        id="input-global-label-font-scale"
+                        type="range"
+                        min={0.5}
+                        max={2.5}
+                        step={0.05}
+                        value={settings.globalLabelFontScale}
+                        onChange={(e) =>
+                          updateSettings(
+                            {
+                              globalLabelFontScale: Math.round(
+                                parseFloat(e.target.value) * 100
+                              ) / 100,
+                            },
+                            false
+                          )
+                        }
+                      />
+                      <span className="mono-val">
+                        {Math.round(settings.globalLabelFontScale * 100)}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="chip-row">
+                    {GLOBAL_FONT_SCALE_PRESETS.map((sc) => (
+                      <button
+                        key={`g-scale-${sc}`}
+                        type="button"
+                        className={`mini-chip ${
+                          Math.abs(settings.globalLabelFontScale - sc) < 0.01
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          updateSettings({ globalLabelFontScale: sc }, true)
+                        }
+                      >
+                        {Math.round(sc * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {settings.globalLabelFontSizeMode === 'fixed' && (
+                <>
+                  <div className="field-row">
+                    <span className="field-label">統一字級</span>
+                    <div className="range-group">
+                      <input
+                        id="input-global-label-font-size"
+                        type="range"
+                        min={8}
+                        max={36}
+                        step={0.5}
+                        value={settings.globalLabelFontSize}
+                        onChange={(e) =>
+                          updateSettings(
+                            {
+                              globalLabelFontSize: parseFloat(e.target.value),
+                            },
+                            false
+                          )
+                        }
+                      />
+                      <span className="mono-val">
+                        {settings.globalLabelFontSize.toFixed(1)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="chip-row">
+                    {GLOBAL_FONT_SIZE_PRESETS.map((sz) => (
+                      <button
+                        key={`g-size-${sz}`}
+                        type="button"
+                        className={`mini-chip ${
+                          Math.abs(settings.globalLabelFontSize - sz) < 0.05
+                            ? 'is-active'
+                            : ''
+                        }`}
+                        onClick={() =>
+                          updateSettings({ globalLabelFontSize: sz }, true)
+                        }
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
 
               <div className="field-row">
                 <span className="field-label">路線編號徽章</span>
@@ -6278,7 +6428,7 @@ export const InspectorPanel: React.FC = () => {
               </div>
 
               <div className="micro-tip">
-                選「全開／全關」會即時覆寫全圖且保留各站原有微調，切回「依各站」立即還原。
+                全域覆寫會即時套用於全部站名（含之後新建的車站，副站名、徽章與圖示亦隨字級等比聯動），切回「依各站」立即還原原有微調。
               </div>
             </section>
 

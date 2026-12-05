@@ -689,6 +689,7 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
           globalLineBadges: 'follow',
           globalLabelBold: 'follow',
           globalLabelHalo: 'follow',
+          globalLabelFontSizeMode: 'follow',
           themePreset: spec.id,
         },
         stations: nextStations,
@@ -2642,7 +2643,10 @@ export const EditorProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                   : prev.settings.globalLabelHalo === 'off'
                     ? false
                     : true,
-              fontSize: themeSpec?.stationFontSize ?? 13,
+              fontSize:
+                prev.settings.globalLabelFontSizeMode === 'fixed'
+                  ? prev.settings.globalLabelFontSize
+                  : themeSpec?.stationFontSize ?? 13,
               haloWidth: themeSpec?.haloWidth ?? 3.5,
             },
           };
