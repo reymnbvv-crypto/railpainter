@@ -352,6 +352,7 @@ const EditorWorkspace: React.FC = () => {
         <MapCanvas
           canvasContainerRef={canvasContainerRef}
           onResetView={handleResetView}
+          disableKeyboardPan={anyModalOpen}
         />
         <InspectorPanel />
       </div>

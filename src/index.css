@@ -573,6 +573,7 @@ select {
   font-size: 12px;
   color: var(--ink-secondary);
   pointer-events: none;
+  z-index: 6;
 }
 
 .canvas-floating-pill.is-interactive {
@@ -640,6 +641,7 @@ select {
   display: flex;
   align-items: center;
   gap: 6px;
+  z-index: 6;
 }
 
 .floating-control-group {
@@ -652,6 +654,71 @@ select {
   padding: 3px;
   box-shadow: var(--shadow-sm);
   gap: 2px;
+}
+
+/* 畫布四向邊界自動平移柔和方向光暈提示 */
+.canvas-autopan-edge {
+  position: absolute;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(14, 98, 198, 0.82);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  z-index: 4;
+}
+
+.canvas-autopan-edge.is-active {
+  opacity: 1;
+}
+
+.canvas-autopan-edge.is-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  background: linear-gradient(
+    to bottom,
+    rgba(14, 98, 198, 0.16),
+    rgba(14, 98, 198, 0)
+  );
+}
+
+.canvas-autopan-edge.is-bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  background: linear-gradient(
+    to top,
+    rgba(14, 98, 198, 0.16),
+    rgba(14, 98, 198, 0)
+  );
+}
+
+.canvas-autopan-edge.is-left {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 28px;
+  background: linear-gradient(
+    to right,
+    rgba(14, 98, 198, 0.16),
+    rgba(14, 98, 198, 0)
+  );
+}
+
+.canvas-autopan-edge.is-right {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 28px;
+  background: linear-gradient(
+    to left,
+    rgba(14, 98, 198, 0.16),
+    rgba(14, 98, 198, 0)
+  );
 }
 
 /* ============================================================================
@@ -2879,6 +2946,42 @@ select {
 :root[data-ui-theme='dark'] .floating-control-group {
   background: hsla(222, 24%, 13%, 0.9);
   border-color: var(--border-strong);
+}
+
+:root[data-ui-theme='dark'] .canvas-autopan-edge {
+  color: rgba(56, 189, 248, 0.9);
+}
+
+:root[data-ui-theme='dark'] .canvas-autopan-edge.is-top {
+  background: linear-gradient(
+    to bottom,
+    rgba(56, 189, 248, 0.22),
+    rgba(56, 189, 248, 0)
+  );
+}
+
+:root[data-ui-theme='dark'] .canvas-autopan-edge.is-bottom {
+  background: linear-gradient(
+    to top,
+    rgba(56, 189, 248, 0.22),
+    rgba(56, 189, 248, 0)
+  );
+}
+
+:root[data-ui-theme='dark'] .canvas-autopan-edge.is-left {
+  background: linear-gradient(
+    to right,
+    rgba(56, 189, 248, 0.22),
+    rgba(56, 189, 248, 0)
+  );
+}
+
+:root[data-ui-theme='dark'] .canvas-autopan-edge.is-right {
+  background: linear-gradient(
+    to left,
+    rgba(56, 189, 248, 0.22),
+    rgba(56, 189, 248, 0)
+  );
 }
 
 :root[data-ui-theme='dark'] .toggle-switch::after {

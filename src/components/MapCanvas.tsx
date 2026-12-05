@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, LocateFixed } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  LocateFixed,
+  Move,
+} from 'lucide-react';
 import { createDefaultLabel } from '../data/presets';
 import { useEditorStore } from '../store/useEditorStore';
 import type {
@@ -8,6 +17,7 @@ import type {
   ProjectData,
   Station,
   TextAnnotation,
+  Viewport,
 } from '../types/map';
 import {
   applyTranslateAnnotation,
@@ -31,6 +41,7 @@ import {
   detectNonStationCrossings,
 } from '../utils/crossingGeometry';
 import {
+  clamp,
   clientOffsetToGrid,
   getCanvasPalette,
   GRID_UNIT,
@@ -77,6 +88,7 @@ import { WidgetsLayer } from './WidgetsLayer';
 interface MapCanvasProps {
   canvasContainerRef: React.RefObject<HTMLDivElement | null>;
   onResetView: () => void;
+  disableKeyboardPan?: boolean;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -92,6 +104,106 @@ const TOOL_LABELS: Record<string, string> = {
   merge: '合併車站',
   'transfer-frame': '轉乘框工具',
 };
+
+const EDGE_AUTOPAN_STORAGE_KEY = 'railpainter_edge_autopan_v1';
+const EDGE_AUTOPAN_MARGIN_DRAFT = 48;
+const EDGE_AUTOPAN_MARGIN_DRAG = 56;
+const EDGE_AUTOPAN_MIN_SPEED_DRAFT = 120;
+const EDGE_AUTOPAN_MAX_SPEED_DRAFT = 620;
+const EDGE_AUTOPAN_MIN_SPEED_DRAG = 150;
+const EDGE_AUTOPAN_MAX_SPEED_DRAG = 760;
+const EDGE_AUTOPAN_OUTSIDE_BONUS = 180;
+const EDGE_AUTOPAN_DBLCLICK_COOLDOWN_MS = 260;
+const EDGE_AUTOPAN_DRAG_START_PX = 6;
+const KEYBOARD_PAN_SPEED = 520;
+const KEYBOARD_PAN_FAST_MULTIPLIER = 2.0;
+
+interface AutoPanEdgesState {
+  top: boolean;
+  bottom: boolean;
+  left: boolean;
+  right: boolean;
+}
+
+const EMPTY_AUTOPAN_EDGES: AutoPanEdgesState = {
+  top: false,
+  bottom: false,
+  left: false,
+  right: false,
+};
+
+function readEdgeAutoPanPreference(): boolean {
+  try {
+    const raw = window.localStorage.getItem(EDGE_AUTOPAN_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // 忽略隱私模式或無法存取 localStorage
+  }
+  return true;
+}
+
+function writeEdgeAutoPanPreference(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(EDGE_AUTOPAN_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // 忽略寫入失敗
+  }
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+/** 計算單一軸向之邊界自動平移速度（px/s；正值代表地圖往正方向移，即視角往左／上移） */
+function computeEdgeAxisVelocity(
+  pos: number,
+  size: number,
+  isDragging: boolean
+): number {
+  if (size <= 0) return 0;
+  const baseMargin = isDragging
+    ? EDGE_AUTOPAN_MARGIN_DRAG
+    : EDGE_AUTOPAN_MARGIN_DRAFT;
+  const margin = Math.min(baseMargin, size * 0.22);
+  if (margin <= 0) return 0;
+
+  const minSpeed = isDragging
+    ? EDGE_AUTOPAN_MIN_SPEED_DRAG
+    : EDGE_AUTOPAN_MIN_SPEED_DRAFT;
+  const maxSpeed = isDragging
+    ? EDGE_AUTOPAN_MAX_SPEED_DRAG
+    : EDGE_AUTOPAN_MAX_SPEED_DRAFT;
+
+  if (pos < margin) {
+    if (pos >= 0) {
+      const t = (margin - pos) / margin;
+      return minSpeed + (maxSpeed - minSpeed) * t * t;
+    }
+    if (!isDragging) return 0;
+    const extra = Math.min(1, -pos / 120);
+    return maxSpeed + EDGE_AUTOPAN_OUTSIDE_BONUS * extra;
+  }
+
+  const distToEnd = size - pos;
+  if (distToEnd < margin) {
+    if (distToEnd >= 0) {
+      const t = (margin - distToEnd) / margin;
+      return -(minSpeed + (maxSpeed - minSpeed) * t * t);
+    }
+    if (!isDragging) return 0;
+    const extra = Math.min(1, -distToEnd / 120);
+    return -(maxSpeed + EDGE_AUTOPAN_OUTSIDE_BONUS * extra);
+  }
+
+  return 0;
+}
 
 type DragSession =
   | {
@@ -170,6 +282,7 @@ type DragSession =
 export const MapCanvas: React.FC<MapCanvasProps> = ({
   canvasContainerRef,
   onResetView,
+  disableKeyboardPan = false,
 }) => {
   const {
     state,
@@ -272,6 +385,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const panAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const hasCenteredRef = useRef(false);
 
+  // 邊界自動平移視角偏好設定與四向視覺提示
+  const [edgeAutoPanEnabled, setEdgeAutoPanEnabled] = useState<boolean>(
+    readEdgeAutoPanPreference
+  );
+  const [autoPanEdges, setAutoPanEdges] =
+    useState<AutoPanEdgesState>(EMPTY_AUTOPAN_EDGES);
+  const autoPanEdgesRef = useRef<AutoPanEdgesState>(EMPTY_AUTOPAN_EDGES);
+
   // 拉線／底圖繪製草稿狀態
   const [draftPoints, setDraftPoints] = useState<GridPoint[]>([]);
   const [flipBend, setFlipBend] = useState(false);
@@ -279,6 +400,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     active: boolean;
     dragged: boolean;
     startPoint: GridPoint;
+    startClientX: number;
+    startClientY: number;
   } | null>(null);
 
   // 局部修改拖曳狀態（頂點／整段平移／車站滑動／合併站群平移／底圖、文字與版面元件拖曳）
@@ -330,9 +453,118 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     moved: boolean;
   } | null>(null);
 
+  // rAF 視角驅動與跨邊界指標追蹤 Refs（於每輪 render 同步最新值，避免閉包過時）
+  const pointerClientRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerInsideCanvasRef = useRef(false);
+  const shiftPressedRef = useRef(false);
+  const pressedArrowKeysRef = useRef<Set<string>>(new Set());
+  const lastDraftClickAtRef = useRef(0);
+  const viewportLoopRafRef = useRef<number | null>(null);
+  const viewportLoopLastTimeRef = useRef(0);
+
+  const viewportRef = useRef<Viewport>(viewport);
+  viewportRef.current = viewport;
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  const activeLineIdRef = useRef(activeLineId);
+  activeLineIdRef.current = activeLineId;
+  const drawingCompositeTemplateRef = useRef(drawingCompositeTemplate);
+  drawingCompositeTemplateRef.current = drawingCompositeTemplate;
+  const defaultBackdropKindRef = useRef(defaultBackdropKind);
+  defaultBackdropKindRef.current = defaultBackdropKind;
+  const effectiveSnapStepRef = useRef(effectiveSnapStep);
+  effectiveSnapStepRef.current = effectiveSnapStep;
+  const flipBendRef = useRef(flipBend);
+  flipBendRef.current = flipBend;
+  const isPanningRef = useRef(isPanning);
+  isPanningRef.current = isPanning;
+  const spacePressedRef = useRef(spacePressed);
+  spacePressedRef.current = spacePressed;
+  const draftPointsRef = useRef(draftPoints);
+  draftPointsRef.current = draftPoints;
+  const edgeAutoPanEnabledRef = useRef(edgeAutoPanEnabled);
+  edgeAutoPanEnabledRef.current = edgeAutoPanEnabled;
+  const projectRef = useRef(state.project);
+  projectRef.current = state.project;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const disableKeyboardPanRef = useRef(disableKeyboardPan);
+  disableKeyboardPanRef.current = disableKeyboardPan;
+
+  const updateAutoPanEdges = useCallback((next: AutoPanEdgesState) => {
+    const prev = autoPanEdgesRef.current;
+    if (
+      prev.top === next.top &&
+      prev.bottom === next.bottom &&
+      prev.left === next.left &&
+      prev.right === next.right
+    ) {
+      return;
+    }
+    autoPanEdgesRef.current = next;
+    setAutoPanEdges(next);
+  }, []);
+
+  const toggleEdgeAutoPan = useCallback(() => {
+    setEdgeAutoPanEnabled((prev) => {
+      const next = !prev;
+      edgeAutoPanEnabledRef.current = next;
+      writeEdgeAutoPanPreference(next);
+      if (!next) {
+        updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+      }
+      return next;
+    });
+  }, [updateAutoPanEdges]);
+
+  const recordPointerClient = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      shiftKey: boolean,
+      insideCanvas?: boolean
+    ) => {
+      pointerClientRef.current = { x: clientX, y: clientY };
+      shiftPressedRef.current = shiftKey;
+      if (insideCanvas !== undefined) {
+        pointerInsideCanvasRef.current = insideCanvas;
+      }
+    },
+    []
+  );
+
+  const getGridCoordsAtViewport = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      vp: Viewport,
+      clampInside = false
+    ) => {
+      const el = canvasContainerRef.current;
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      let localX = clientX - rect.left;
+      let localY = clientY - rect.top;
+      if (clampInside) {
+        const padX = Math.min(4, rect.width / 2);
+        const padY = Math.min(4, rect.height / 2);
+        localX = clamp(localX, padX, rect.width - padX);
+        localY = clamp(localY, padY, rect.height - padY);
+      }
+      const raw = clientOffsetToGrid(localX, localY, vp);
+      return {
+        raw,
+        snapped: snapPoint(raw, effectiveSnapStepRef.current),
+      };
+    },
+    [canvasContainerRef]
+  );
+
   // 切換工具、作用中路線、共線模板或底圖形狀種類時重置各工具暫態預覽
   useEffect(() => {
     setDraftPoints([]);
+    draftPointsRef.current = [];
     setFlipBend(false);
     drawPointerDownRef.current = null;
     setEraserHover(null);
@@ -346,7 +578,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     setCompositeHover(null);
     setMarqueeBox(null);
     marqueeRef.current = null;
-  }, [activeTool, activeLineId, drawingCompositeTemplateId, defaultBackdropKind]);
+    updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+  }, [
+    activeTool,
+    activeLineId,
+    drawingCompositeTemplateId,
+    defaultBackdropKind,
+    updateAutoPanEdges,
+  ]);
 
   // 地理浮水印與文字標註工具 (A) 快捷鍵：Tab / F 快速循環切換 8 方位旋轉角度貼合河道
   useEffect(() => {
@@ -387,16 +626,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
+      pointerClientRef.current = { x: e.clientX, y: e.clientY };
+      pointerInsideCanvasRef.current = true;
       const rect = el.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      zoomAt(viewport.zoom * factor, localX, localY);
+      zoomAt(viewportRef.current.zoom * factor, localX, localY);
     };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [canvasContainerRef, viewport.zoom, zoomAt]);
+  }, [canvasContainerRef, zoomAt]);
 
   // 拉線與水域底圖繪製專屬快捷鍵（Tab / F 翻轉折彎、Backspace 退一點、Enter 完成、Esc 取消／退回單線）
   useEffect(() => {
@@ -427,8 +668,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         setFlipBend((prev) => !prev);
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        draftPointsRef.current = [];
         setDraftPoints([]);
         drawPointerDownRef.current = null;
+        updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (activeTool === 'draw-line') {
@@ -442,11 +685,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         } else {
           commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
         }
+        draftPointsRef.current = [];
         setDraftPoints([]);
         drawPointerDownRef.current = null;
+        updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
       } else if (e.key === 'Backspace') {
         e.preventDefault();
-        setDraftPoints((prev) => prev.slice(0, -1));
+        setDraftPoints((prev) => {
+          const next = prev.slice(0, -1);
+          draftPointsRef.current = next;
+          if (next.length === 0) {
+            updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+          }
+          return next;
+        });
       }
     };
 
@@ -463,6 +715,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     commitCompositeDrawnPath,
     stopDrawingWithCompositeTemplate,
     commitBackdropShape,
+    updateAutoPanEdges,
   ]);
 
   // 合併車站工具 (M) 專屬快捷鍵：Enter 確認合併、Esc 清除候選
@@ -537,6 +790,698 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     },
     [canvasContainerRef, viewport, effectiveSnapStep]
   );
+
+  // 局部修改拖曳（頂點／線段／車站／合併站群／標籤／底圖／元件／文字）共用即時更新函式
+  const applyDragSessionUpdate = useCallback(
+    (
+      session: DragSession,
+      coords: { raw: GridPoint; snapped: GridPoint },
+      shiftKey: boolean
+    ) => {
+      if (session.kind === 'vertex') {
+        setCursorGrid(coords.snapped);
+        const nextProject = applyMovePathVertex(
+          session.dragBase,
+          session.pathId,
+          session.vertexIndex,
+          coords.snapped
+        );
+        if (nextProject !== session.dragBase) {
+          session.moved = true;
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'segment') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applySlidePathSegment(
+            session.baseProject,
+            session.pathId,
+            session.segIndex,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'station') {
+        // 拖曳車站：靠近單線或寬共線自動沿線滑動，按住 Shift 可強制脫離路線自由放置
+        const targetPt = shiftKey
+          ? coords.snapped
+          : findNearestGridPointOnLines(
+              coords.raw,
+              session.baseProject.paths,
+              session.baseProject.lines,
+              effectiveSnapStepRef.current,
+              0.68,
+              session.baseProject.compositeTemplates
+            ).point;
+        setCursorGrid(targetPt);
+
+        const orig = session.baseProject.stations[session.stationId];
+        if (orig && !pointsEqual(orig, targetPt)) {
+          session.moved = true;
+          setProjectSilent(() => ({
+            ...session.baseProject,
+            stations: {
+              ...session.baseProject.stations,
+              [session.stationId]: {
+                ...orig,
+                x: targetPt.x,
+                y: targetPt.y,
+              },
+            },
+          }));
+        }
+      } else if (session.kind === 'group') {
+        // 整組拖曳合併站群（所有成員站同步平移，放開後寫入單步原子 Undo）
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyMoveStationGroup(
+            session.baseProject,
+            session.groupId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'label') {
+        // 拖曳微調站名偏移（不強制吸附格線，支援 1px 精準避讓，放開寫入單步原子 Undo）
+        const dxPx = Math.round(coords.raw.x * GRID_UNIT - session.startWorld.x);
+        const dyPx = Math.round(coords.raw.y * GRID_UNIT - session.startWorld.y);
+        const nextOffsetX = session.origOffsetX + dxPx;
+        const nextOffsetY = session.origOffsetY + dyPx;
+        if (dxPx !== 0 || dyPx !== 0) {
+          session.moved = true;
+          if (session.targetKind === 'station') {
+            const orig = session.baseProject.stations[session.entityId];
+            if (orig) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                stations: {
+                  ...session.baseProject.stations,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          } else if (session.targetKind === 'group') {
+            const orig = session.baseProject.stationGroups[session.entityId];
+            if (orig) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                stationGroups: {
+                  ...session.baseProject.stationGroups,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          } else {
+            const orig = session.baseProject.transferFrames[session.entityId];
+            if (orig?.label) {
+              setProjectSilent(() => ({
+                ...session.baseProject,
+                transferFrames: {
+                  ...session.baseProject.transferFrames,
+                  [session.entityId]: {
+                    ...orig,
+                    label: {
+                      ...orig.label!,
+                      offsetX: nextOffsetX,
+                      offsetY: nextOffsetY,
+                    },
+                  },
+                },
+              }));
+            }
+          }
+        }
+      } else if (session.kind === 'backdrop-vertex') {
+        setCursorGrid(coords.snapped);
+        const nextProject = applyMoveBackdropVertex(
+          session.dragBase,
+          session.shapeId,
+          session.vertexIndex,
+          coords.snapped
+        );
+        if (nextProject !== session.dragBase) {
+          session.moved = true;
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'backdrop-body') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyTranslateBackdropShape(
+            session.baseProject,
+            session.shapeId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
+      } else if (session.kind === 'widget') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextX = Math.round((session.origX + dx) * 100) / 100;
+          const nextY = Math.round((session.origY + dy) * 100) / 100;
+          const baseWidget = session.baseProject.mapWidgets[session.widgetKey];
+          setProjectSilent(() => ({
+            ...session.baseProject,
+            mapWidgets: {
+              ...session.baseProject.mapWidgets,
+              [session.widgetKey]: {
+                ...baseWidget,
+                x: nextX,
+                y: nextY,
+              },
+            },
+          }));
+        }
+      } else if (session.kind === 'annotation') {
+        setCursorGrid(coords.snapped);
+        const dx = coords.snapped.x - session.startGrid.x;
+        const dy = coords.snapped.y - session.startGrid.y;
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          session.moved = true;
+          const nextProject = applyTranslateAnnotation(
+            session.baseProject,
+            session.annotationId,
+            dx,
+            dy
+          );
+          setProjectSilent(() => nextProject);
+        }
+      }
+    },
+    [setCursorGrid, setProjectSilent]
+  );
+
+  // 按住左鍵拖曳塗畫（拉線工具 L 或水域河流帶 W）共用點列延伸函式
+  const applyDraftDragPoint = useCallback((pt: GridPoint) => {
+    const tool = activeToolRef.current;
+    if (
+      tool !== 'draw-line' &&
+      !(tool === 'backdrop' && defaultBackdropKindRef.current === 'river')
+    ) {
+      return;
+    }
+    const down = drawPointerDownRef.current;
+    if (!down?.active) return;
+    const currentDraft = draftPointsRef.current;
+    if (currentDraft.length === 0) return;
+    const lastPt = currentDraft[currentDraft.length - 1];
+    if (pointsEqual(pt, lastPt)) return;
+
+    down.dragged = true;
+    const routed = computeOctilinearRoute(lastPt, pt, flipBendRef.current);
+    const next = simplifyOctilinearPoints([...currentDraft, ...routed.slice(1)]);
+    draftPointsRef.current = next;
+    setDraftPoints(next);
+  }, []);
+
+  // 統一收尾矩形框選、局部拖曳或按住拖曳塗畫（供 SVG 與 window pointerup 共用，具冪等性）
+  const finishActivePointerInteraction = useCallback((): boolean => {
+    const tool = activeToolRef.current;
+    const proj = projectRef.current;
+    const sel = selectionRef.current;
+
+    // 1) 結束矩形框選
+    if (marqueeRef.current) {
+      const m = marqueeRef.current;
+      marqueeRef.current = null;
+      setMarqueeBox(null);
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+
+      if (!m.moved) {
+        if (tool === 'select') {
+          clearSelection();
+        }
+        return true;
+      }
+
+      const enclosedIds = getStationsInGridRect(proj.stations, m.start, m.current);
+
+      if (tool === 'merge') {
+        const mergedCandidates = expandStationIdsWithGroups(
+          [...sel.stationIds, ...enclosedIds],
+          proj
+        );
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: mergedCandidates,
+          groupIds: [],
+          transferFrameIds: [],
+        });
+        return true;
+      }
+
+      if (tool === 'transfer-frame') {
+        const nextStationSet = new Set(sel.stationIds);
+        const nextGroupSet = new Set(sel.groupIds);
+        for (const sid of enclosedIds) {
+          const st = proj.stations[sid];
+          if (!st) continue;
+          if (st.groupId && proj.stationGroups[st.groupId]) {
+            nextGroupSet.add(st.groupId);
+          } else {
+            nextStationSet.add(st.id);
+          }
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: Array.from(nextStationSet),
+          groupIds: Array.from(nextGroupSet),
+          transferFrameIds: [],
+        });
+        return true;
+      }
+
+      if (tool === 'select') {
+        const nextStationSet = new Set(m.additive ? sel.stationIds : []);
+        const nextGroupSet = new Set(m.additive ? sel.groupIds : []);
+        for (const sid of enclosedIds) {
+          const st = proj.stations[sid];
+          if (!st) continue;
+          if (st.groupId && proj.stationGroups[st.groupId]) {
+            nextGroupSet.add(st.groupId);
+          } else {
+            nextStationSet.add(st.id);
+          }
+        }
+        setSelection({
+          pathIds: [],
+          selectedSegmentIndex: null,
+          stationIds: Array.from(nextStationSet),
+          groupIds: Array.from(nextGroupSet),
+          transferFrameIds: [],
+        });
+        return true;
+      }
+      return true;
+    }
+
+    // 2) 結束頂點／線段／車站／合併站群／底圖／文字／版面元件拖曳並寫入單步原子 Undo 歷史
+    if (dragSessionRef.current) {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+      if (session.kind === 'vertex' || session.kind === 'backdrop-vertex') {
+        if (session.moved || session.alwaysCommit) {
+          pushHistorySnapshot(session.historySnapshot);
+        }
+      } else if (session.moved) {
+        pushHistorySnapshot(session.baseProject);
+      }
+      return true;
+    }
+
+    // 3) 結束按住拖曳塗畫拉線／河流帶 → 自動提交
+    if (drawPointerDownRef.current?.active) {
+      const wasDragged = drawPointerDownRef.current.dragged;
+      drawPointerDownRef.current = null;
+      const latestDraft = draftPointsRef.current;
+      if (wasDragged && latestDraft.length >= 2) {
+        if (tool === 'draw-line') {
+          const tmpl = drawingCompositeTemplateRef.current;
+          if (tmpl) {
+            commitCompositeDrawnPath(tmpl.id, latestDraft);
+            draftPointsRef.current = [];
+            setDraftPoints([]);
+          } else if (activeLineIdRef.current) {
+            commitDrawnPath(activeLineIdRef.current, latestDraft);
+            draftPointsRef.current = [];
+            setDraftPoints([]);
+          }
+        } else if (tool === 'backdrop') {
+          commitBackdropShape(
+            latestDraft,
+            defaultBackdropKindRef.current,
+            flipBendRef.current
+          );
+          draftPointsRef.current = [];
+          setDraftPoints([]);
+        }
+        updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+      }
+      return true;
+    }
+
+    return false;
+  }, [
+    clearSelection,
+    setSelection,
+    pushHistorySnapshot,
+    commitCompositeDrawnPath,
+    commitDrawnPath,
+    commitBackdropShape,
+    updateAutoPanEdges,
+  ]);
+
+  // 當視角因邊界自動捲動或方向鍵移動後，依最新視角與目前游標同步更新游標網格、預覽線或拖曳元素
+  const syncInteractionAtViewport = useCallback(
+    (vp: Viewport) => {
+      const ptr = pointerClientRef.current;
+      if (!ptr || isPanningRef.current) return;
+
+      if (marqueeRef.current) {
+        const coords = getGridCoordsAtViewport(ptr.x, ptr.y, vp, true);
+        if (!coords) return;
+        const m = marqueeRef.current;
+        m.current = coords.raw;
+        if (
+          Math.abs(coords.raw.x - m.start.x) > 0.14 ||
+          Math.abs(coords.raw.y - m.start.y) > 0.14
+        ) {
+          m.moved = true;
+          setMarqueeBox({ start: m.start, current: m.current });
+        }
+        setCursorGrid(coords.snapped);
+        return;
+      }
+
+      if (dragSessionRef.current) {
+        const coords = getGridCoordsAtViewport(ptr.x, ptr.y, vp, true);
+        if (!coords) return;
+        applyDragSessionUpdate(
+          dragSessionRef.current,
+          coords,
+          shiftPressedRef.current
+        );
+        return;
+      }
+
+      if (drawPointerDownRef.current?.active) {
+        const down = drawPointerDownRef.current;
+        const movedPx = Math.hypot(
+          ptr.x - down.startClientX,
+          ptr.y - down.startClientY
+        );
+        if (down.dragged || movedPx >= EDGE_AUTOPAN_DRAG_START_PX) {
+          const coords = getGridCoordsAtViewport(ptr.x, ptr.y, vp, true);
+          if (!coords) return;
+          setCursorGrid(coords.snapped);
+          applyDraftDragPoint(coords.snapped);
+        }
+        return;
+      }
+
+      if (!pointerInsideCanvasRef.current) return;
+      const coords = getGridCoordsAtViewport(ptr.x, ptr.y, vp, false);
+      if (!coords) return;
+
+      if (activeToolRef.current === 'station') {
+        const proj = projectRef.current;
+        const snapRes = findNearestGridPointOnLines(
+          coords.raw,
+          proj.paths,
+          proj.lines,
+          effectiveSnapStepRef.current,
+          0.62,
+          proj.compositeTemplates
+        );
+        setStationSnapPreview(snapRes);
+        setCursorGrid(snapRes.point);
+        return;
+      }
+
+      setCursorGrid(coords.snapped);
+    },
+    [
+      getGridCoordsAtViewport,
+      setCursorGrid,
+      applyDragSessionUpdate,
+      applyDraftDragPoint,
+    ]
+  );
+
+  // 按需啟動之 rAF 平滑視角驅動迴圈（整合邊界自動平移＋鍵盤方向鍵平移，閒置零耗能）
+  const ensureViewportLoop = useCallback(() => {
+    if (viewportLoopRafRef.current !== null) return;
+    viewportLoopLastTimeRef.current = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(
+        Math.max((now - viewportLoopLastTimeRef.current) / 1000, 0),
+        0.05
+      );
+      viewportLoopLastTimeRef.current = now;
+
+      let edgeVx = 0;
+      let edgeVy = 0;
+      let waitingCooldown = false;
+
+      const el = canvasContainerRef.current;
+      const ptr = pointerClientRef.current;
+
+      if (
+        el &&
+        ptr &&
+        edgeAutoPanEnabledRef.current &&
+        !isPanningRef.current &&
+        !spacePressedRef.current
+      ) {
+        let mode: 'none' | 'drag' | 'draft' = 'none';
+        if (dragSessionRef.current !== null || marqueeRef.current !== null) {
+          mode = 'drag';
+        } else if (drawPointerDownRef.current?.active) {
+          const down = drawPointerDownRef.current;
+          const movedPx = Math.hypot(
+            ptr.x - down.startClientX,
+            ptr.y - down.startClientY
+          );
+          if (down.dragged || movedPx >= EDGE_AUTOPAN_DRAG_START_PX) {
+            mode = 'drag';
+          }
+        } else if (
+          (activeToolRef.current === 'draw-line' ||
+            activeToolRef.current === 'backdrop') &&
+          draftPointsRef.current.length > 0 &&
+          pointerInsideCanvasRef.current
+        ) {
+          mode = 'draft';
+        }
+
+        if (mode !== 'none') {
+          const rect = el.getBoundingClientRect();
+          const rawEdgeVx = computeEdgeAxisVelocity(
+            ptr.x - rect.left,
+            rect.width,
+            mode === 'drag'
+          );
+          const rawEdgeVy = computeEdgeAxisVelocity(
+            ptr.y - rect.top,
+            rect.height,
+            mode === 'drag'
+          );
+
+          if (
+            mode === 'draft' &&
+            (rawEdgeVx !== 0 || rawEdgeVy !== 0) &&
+            now - lastDraftClickAtRef.current < EDGE_AUTOPAN_DBLCLICK_COOLDOWN_MS
+          ) {
+            waitingCooldown = true;
+          } else {
+            edgeVx = rawEdgeVx;
+            edgeVy = rawEdgeVy;
+          }
+        }
+      }
+
+      let keyVx = 0;
+      let keyVy = 0;
+      const pressed = pressedArrowKeysRef.current;
+      if (!disableKeyboardPanRef.current && pressed.size > 0) {
+        const dirX =
+          (pressed.has('ArrowLeft') ? 1 : 0) -
+          (pressed.has('ArrowRight') ? 1 : 0);
+        const dirY =
+          (pressed.has('ArrowUp') ? 1 : 0) -
+          (pressed.has('ArrowDown') ? 1 : 0);
+        const len = Math.hypot(dirX, dirY);
+        if (len > 0) {
+          const speed =
+            KEYBOARD_PAN_SPEED *
+            (shiftPressedRef.current ? KEYBOARD_PAN_FAST_MULTIPLIER : 1);
+          keyVx = (dirX / len) * speed;
+          keyVy = (dirY / len) * speed;
+        }
+      }
+
+      updateAutoPanEdges({
+        left: edgeVx > 0,
+        right: edgeVx < 0,
+        top: edgeVy > 0,
+        bottom: edgeVy < 0,
+      });
+
+      const totalVx = edgeVx + keyVx;
+      const totalVy = edgeVy + keyVy;
+
+      if (totalVx === 0 && totalVy === 0 && !waitingCooldown) {
+        viewportLoopRafRef.current = null;
+        return;
+      }
+
+      const panDx = totalVx * dt;
+      const panDy = totalVy * dt;
+      if (Math.abs(panDx) > 1e-3 || Math.abs(panDy) > 1e-3) {
+        const nextVp: Viewport = {
+          ...viewportRef.current,
+          offsetX: viewportRef.current.offsetX + panDx,
+          offsetY: viewportRef.current.offsetY + panDy,
+        };
+        viewportRef.current = nextVp;
+        panBy(panDx, panDy);
+        syncInteractionAtViewport(nextVp);
+      }
+
+      viewportLoopRafRef.current = window.requestAnimationFrame(step);
+    };
+
+    viewportLoopRafRef.current = window.requestAnimationFrame(step);
+  }, [
+    canvasContainerRef,
+    panBy,
+    syncInteractionAtViewport,
+    updateAutoPanEdges,
+  ]);
+
+  // 元件卸載時停止 rAF 迴圈
+  useEffect(() => {
+    return () => {
+      if (viewportLoopRafRef.current !== null) {
+        window.cancelAnimationFrame(viewportLoopRafRef.current);
+        viewportLoopRafRef.current = null;
+      }
+    };
+  }, []);
+
+  // 彈窗開啟時清空按住之方向鍵避免視角持續移動
+  useEffect(() => {
+    if (disableKeyboardPan) {
+      pressedArrowKeysRef.current.clear();
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+    }
+  }, [disableKeyboardPan, updateAutoPanEdges]);
+
+  // 鍵盤方向鍵（↑ ↓ ← →）隨時平滑平移視角（按住 Shift 兩倍速，支援拉線與拖曳中途同步延伸）
+  useEffect(() => {
+    const ARROW_KEYS = new Set([
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+    ]);
+
+    const handleArrowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = true;
+        return;
+      }
+      if (!ARROW_KEYS.has(e.key)) return;
+      if (disableKeyboardPanRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableKeyboardTarget(e.target)) return;
+
+      e.preventDefault();
+      shiftPressedRef.current = e.shiftKey;
+      pressedArrowKeysRef.current.add(e.key);
+      ensureViewportLoop();
+    };
+
+    const handleArrowKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        shiftPressedRef.current = false;
+        return;
+      }
+      if (ARROW_KEYS.has(e.key)) {
+        pressedArrowKeysRef.current.delete(e.key);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      pressedArrowKeysRef.current.clear();
+      shiftPressedRef.current = false;
+      pointerInsideCanvasRef.current = false;
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
+      finishActivePointerInteraction();
+    };
+
+    window.addEventListener('keydown', handleArrowKeyDown);
+    window.addEventListener('keyup', handleArrowKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', handleArrowKeyDown);
+      window.removeEventListener('keyup', handleArrowKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [ensureViewportLoop, finishActivePointerInteraction, updateAutoPanEdges]);
+
+  // 跨畫布邊界 Window 指標追蹤：拖曳拉線／拖曳物件／框選超出畫布時仍可持續自動捲動與安全放開收尾
+  useEffect(() => {
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      const hasActiveDrag =
+        marqueeRef.current !== null ||
+        dragSessionRef.current !== null ||
+        Boolean(drawPointerDownRef.current?.active);
+      if (!hasActiveDrag || isPanningRef.current) return;
+
+      pointerClientRef.current = { x: e.clientX, y: e.clientY };
+      shiftPressedRef.current = e.shiftKey;
+
+      // 畫布內之事件交由 SVG onPointerMove 處理，僅於拖曳滑出畫布外時由 window 接手同步
+      if (!pointerInsideCanvasRef.current) {
+        syncInteractionAtViewport(viewportRef.current);
+        ensureViewportLoop();
+      }
+    };
+
+    const handleWindowPointerUp = () => {
+      const finished = finishActivePointerInteraction();
+      if (finished && !pointerInsideCanvasRef.current) {
+        setCursorGrid(null);
+      }
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
+    };
+  }, [
+    ensureViewportLoop,
+    finishActivePointerInteraction,
+    setCursorGrid,
+    syncInteractionAtViewport,
+  ]);
 
   // 獨立車站（及橡皮擦模式下之群組成員槽）點擊／拖曳處理
   const handleStationPointerDown = useCallback(
@@ -1095,6 +2040,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   );
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    recordPointerClient(e.clientX, e.clientY, e.shiftKey, true);
+
     // 若正在點擊拉線或繪製底圖中，右鍵直接提交並結束目前草稿（不足最少點數則取消）
     if (
       e.button === 2 &&
@@ -1113,8 +2060,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       } else {
         commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
       }
+      draftPointsRef.current = [];
       setDraftPoints([]);
       drawPointerDownRef.current = null;
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
       return;
     }
 
@@ -1125,7 +2074,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       setIsPanning(true);
+      isPanningRef.current = true;
       panAnchorRef.current = { x: e.clientX, y: e.clientY };
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
       return;
     }
 
@@ -1203,13 +2154,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (activeTool === 'draw-line' && (drawingCompositeTemplate || activeLineId)) {
       e.preventDefault();
       const pt = coords.snapped;
+      lastDraftClickAtRef.current = performance.now();
 
       if (draftPoints.length === 0) {
+        draftPointsRef.current = [pt];
         setDraftPoints([pt]);
         drawPointerDownRef.current = {
           active: true,
           dragged: false,
           startPoint: pt,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
         };
       } else {
         const lastPt = draftPoints[draftPoints.length - 1];
@@ -1221,8 +2176,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
               commitDrawnPath(activeLineId, draftPoints);
             }
           }
+          draftPointsRef.current = [];
           setDraftPoints([]);
           drawPointerDownRef.current = null;
+          updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
           return;
         }
 
@@ -1235,16 +2192,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           } else if (activeLineId) {
             commitDrawnPath(activeLineId, nextDraft);
           }
+          draftPointsRef.current = [];
           setDraftPoints([]);
           drawPointerDownRef.current = null;
+          updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
           return;
         }
 
+        draftPointsRef.current = nextDraft;
         setDraftPoints(nextDraft);
         drawPointerDownRef.current = {
           active: true,
           dragged: false,
           startPoint: pt,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
         };
       }
       return;
@@ -1254,12 +2216,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (activeTool === 'backdrop') {
       e.preventDefault();
       const pt = coords.snapped;
+      lastDraftClickAtRef.current = performance.now();
 
       if (draftPoints.length === 0) {
+        draftPointsRef.current = [pt];
         setDraftPoints([pt]);
         drawPointerDownRef.current =
           defaultBackdropKind === 'river'
-            ? { active: true, dragged: false, startPoint: pt }
+            ? {
+                active: true,
+                dragged: false,
+                startPoint: pt,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+              }
             : null;
       } else {
         const lastPt = draftPoints[draftPoints.length - 1];
@@ -1271,16 +2241,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           pointsEqual(pt, draftPoints[0])
         ) {
           commitBackdropShape(draftPoints, 'polygon', flipBend);
+          draftPointsRef.current = [];
           setDraftPoints([]);
           drawPointerDownRef.current = null;
+          updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
           return;
         }
 
         // 雙擊／再點末點即完成提交
         if (pointsEqual(pt, lastPt)) {
           commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
+          draftPointsRef.current = [];
           setDraftPoints([]);
           drawPointerDownRef.current = null;
+          updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
           return;
         }
 
@@ -1290,10 +2264,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           false
         );
 
+        draftPointsRef.current = nextDraft;
         setDraftPoints(nextDraft);
         drawPointerDownRef.current =
           defaultBackdropKind === 'river'
-            ? { active: true, dragged: false, startPoint: pt }
+            ? {
+                active: true,
+                dragged: false,
+                startPoint: pt,
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+              }
             : null;
       }
       return;
@@ -1327,10 +2308,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    recordPointerClient(e.clientX, e.clientY, e.shiftKey, true);
+
     if (isPanning && panAnchorRef.current) {
       const dx = e.clientX - panAnchorRef.current.x;
       const dy = e.clientY - panAnchorRef.current.y;
       panAnchorRef.current = { x: e.clientX, y: e.clientY };
+      viewportRef.current = {
+        ...viewportRef.current,
+        offsetX: viewportRef.current.offsetX + dx,
+        offsetY: viewportRef.current.offsetY + dy,
+      };
       panBy(dx, dy);
       return;
     }
@@ -1350,209 +2338,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         setMarqueeBox({ start: m.start, current: m.current });
       }
       setCursorGrid(coords.snapped);
+      ensureViewportLoop();
       return;
     }
 
-    // 處理局部修改拖曳（頂點移動 / 整段平移 / 車站沿線滑動 / 合併站群整組平移）
+    // 處理局部修改拖曳（頂點移動 / 整段平移 / 車站沿線滑動 / 合併站群整組平移 / 底圖與文字）
     if (dragSessionRef.current) {
-      const session = dragSessionRef.current;
-      if (session.kind === 'vertex') {
-        setCursorGrid(coords.snapped);
-        const nextProject = applyMovePathVertex(
-          session.dragBase,
-          session.pathId,
-          session.vertexIndex,
-          coords.snapped
-        );
-        if (nextProject !== session.dragBase) {
-          session.moved = true;
-          setProjectSilent(() => nextProject);
-        }
-      } else if (session.kind === 'segment') {
-        setCursorGrid(coords.snapped);
-        const dx = coords.snapped.x - session.startGrid.x;
-        const dy = coords.snapped.y - session.startGrid.y;
-        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
-          session.moved = true;
-          const nextProject = applySlidePathSegment(
-            session.baseProject,
-            session.pathId,
-            session.segIndex,
-            dx,
-            dy
-          );
-          setProjectSilent(() => nextProject);
-        }
-      } else if (session.kind === 'station') {
-        // 拖曳車站：靠近單線或寬共線自動沿線滑動，按住 Shift 可強制脫離路線自由放置
-        const targetPt = e.shiftKey
-          ? coords.snapped
-          : findNearestGridPointOnLines(
-              coords.raw,
-              session.baseProject.paths,
-              session.baseProject.lines,
-              effectiveSnapStep,
-              0.68,
-              session.baseProject.compositeTemplates
-            ).point;
-        setCursorGrid(targetPt);
-
-        const orig = session.baseProject.stations[session.stationId];
-        if (orig && !pointsEqual(orig, targetPt)) {
-          session.moved = true;
-          setProjectSilent(() => ({
-            ...session.baseProject,
-            stations: {
-              ...session.baseProject.stations,
-              [session.stationId]: {
-                ...orig,
-                x: targetPt.x,
-                y: targetPt.y,
-              },
-            },
-          }));
-        }
-      } else if (session.kind === 'group') {
-        // 整組拖曳合併站群（所有成員站同步平移，放開後寫入單步原子 Undo）
-        setCursorGrid(coords.snapped);
-        const dx = coords.snapped.x - session.startGrid.x;
-        const dy = coords.snapped.y - session.startGrid.y;
-        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
-          session.moved = true;
-          const nextProject = applyMoveStationGroup(
-            session.baseProject,
-            session.groupId,
-            dx,
-            dy
-          );
-          setProjectSilent(() => nextProject);
-        }
-      } else if (session.kind === 'label') {
-        // 拖曳微調站名偏移（不強制吸附格線，支援 1px 精準避讓，放開寫入單步原子 Undo）
-        const dxPx = Math.round(coords.raw.x * GRID_UNIT - session.startWorld.x);
-        const dyPx = Math.round(coords.raw.y * GRID_UNIT - session.startWorld.y);
-        const nextOffsetX = session.origOffsetX + dxPx;
-        const nextOffsetY = session.origOffsetY + dyPx;
-        if (dxPx !== 0 || dyPx !== 0) {
-          session.moved = true;
-          if (session.targetKind === 'station') {
-            const orig = session.baseProject.stations[session.entityId];
-            if (orig) {
-              setProjectSilent(() => ({
-                ...session.baseProject,
-                stations: {
-                  ...session.baseProject.stations,
-                  [session.entityId]: {
-                    ...orig,
-                    label: {
-                      ...orig.label,
-                      offsetX: nextOffsetX,
-                      offsetY: nextOffsetY,
-                    },
-                  },
-                },
-              }));
-            }
-          } else if (session.targetKind === 'group') {
-            const orig = session.baseProject.stationGroups[session.entityId];
-            if (orig) {
-              setProjectSilent(() => ({
-                ...session.baseProject,
-                stationGroups: {
-                  ...session.baseProject.stationGroups,
-                  [session.entityId]: {
-                    ...orig,
-                    label: {
-                      ...orig.label,
-                      offsetX: nextOffsetX,
-                      offsetY: nextOffsetY,
-                    },
-                  },
-                },
-              }));
-            }
-          } else {
-            const orig = session.baseProject.transferFrames[session.entityId];
-            if (orig?.label) {
-              setProjectSilent(() => ({
-                ...session.baseProject,
-                transferFrames: {
-                  ...session.baseProject.transferFrames,
-                  [session.entityId]: {
-                    ...orig,
-                    label: {
-                      ...orig.label!,
-                      offsetX: nextOffsetX,
-                      offsetY: nextOffsetY,
-                    },
-                  },
-                },
-              }));
-            }
-          }
-        }
-      } else if (session.kind === 'backdrop-vertex') {
-        setCursorGrid(coords.snapped);
-        const nextProject = applyMoveBackdropVertex(
-          session.dragBase,
-          session.shapeId,
-          session.vertexIndex,
-          coords.snapped
-        );
-        if (nextProject !== session.dragBase) {
-          session.moved = true;
-          setProjectSilent(() => nextProject);
-        }
-      } else if (session.kind === 'backdrop-body') {
-        setCursorGrid(coords.snapped);
-        const dx = coords.snapped.x - session.startGrid.x;
-        const dy = coords.snapped.y - session.startGrid.y;
-        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
-          session.moved = true;
-          const nextProject = applyTranslateBackdropShape(
-            session.baseProject,
-            session.shapeId,
-            dx,
-            dy
-          );
-          setProjectSilent(() => nextProject);
-        }
-      } else if (session.kind === 'widget') {
-        setCursorGrid(coords.snapped);
-        const dx = coords.snapped.x - session.startGrid.x;
-        const dy = coords.snapped.y - session.startGrid.y;
-        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
-          session.moved = true;
-          const nextX = Math.round((session.origX + dx) * 100) / 100;
-          const nextY = Math.round((session.origY + dy) * 100) / 100;
-          const baseWidget = session.baseProject.mapWidgets[session.widgetKey];
-          setProjectSilent(() => ({
-            ...session.baseProject,
-            mapWidgets: {
-              ...session.baseProject.mapWidgets,
-              [session.widgetKey]: {
-                ...baseWidget,
-                x: nextX,
-                y: nextY,
-              },
-            },
-          }));
-        }
-      } else if (session.kind === 'annotation') {
-        setCursorGrid(coords.snapped);
-        const dx = coords.snapped.x - session.startGrid.x;
-        const dy = coords.snapped.y - session.startGrid.y;
-        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
-          session.moved = true;
-          const nextProject = applyTranslateAnnotation(
-            session.baseProject,
-            session.annotationId,
-            dx,
-            dy
-          );
-          setProjectSilent(() => nextProject);
-        }
-      }
+      applyDragSessionUpdate(dragSessionRef.current, coords, e.shiftKey);
+      ensureViewportLoop();
       return;
     }
 
@@ -1619,17 +2412,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       (activeTool === 'draw-line' ||
         (activeTool === 'backdrop' && defaultBackdropKind === 'river')) &&
       drawPointerDownRef.current?.active &&
-      draftPoints.length > 0
+      draftPointsRef.current.length > 0
     ) {
-      const pt = coords.snapped;
-      const lastPt = draftPoints[draftPoints.length - 1];
-      if (!pointsEqual(pt, lastPt)) {
-        drawPointerDownRef.current.dragged = true;
-        const routed = computeOctilinearRoute(lastPt, pt, flipBend);
-        setDraftPoints((prev) =>
-          simplifyOctilinearPoints([...prev, ...routed.slice(1)])
-        );
-      }
+      applyDraftDragPoint(coords.snapped);
+      ensureViewportLoop();
+      return;
+    }
+
+    // 逐點點擊拉線或繪製底圖中：靠近畫布邊界啟動平滑自動平移視角
+    if (
+      (activeTool === 'draw-line' || activeTool === 'backdrop') &&
+      draftPointsRef.current.length > 0
+    ) {
+      ensureViewportLoop();
       return;
     }
 
@@ -1653,127 +2448,43 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    recordPointerClient(e.clientX, e.clientY, e.shiftKey, true);
+
     if (isPanning) {
       setIsPanning(false);
+      isPanningRef.current = false;
       panAnchorRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      syncInteractionAtViewport(viewportRef.current);
+      ensureViewportLoop();
       return;
     }
 
-    // 結束矩形框選
-    if (marqueeRef.current) {
-      const m = marqueeRef.current;
-      marqueeRef.current = null;
-      setMarqueeBox(null);
+    finishActivePointerInteraction();
 
-      if (!m.moved) {
-        if (activeTool === 'select') {
-          clearSelection();
-        }
-        return;
-      }
-
-      const enclosedIds = getStationsInGridRect(stations, m.start, m.current);
-
-      if (activeTool === 'merge') {
-        const mergedCandidates = expandStationIdsWithGroups(
-          [...selection.stationIds, ...enclosedIds],
-          state.project
-        );
-        setSelection({
-          pathIds: [],
-          selectedSegmentIndex: null,
-          stationIds: mergedCandidates,
-          groupIds: [],
-          transferFrameIds: [],
-        });
-        return;
-      }
-
-      if (activeTool === 'transfer-frame') {
-        const nextStationSet = new Set(selection.stationIds);
-        const nextGroupSet = new Set(selection.groupIds);
-        for (const sid of enclosedIds) {
-          const st = stations[sid];
-          if (!st) continue;
-          if (st.groupId && stationGroups[st.groupId]) {
-            nextGroupSet.add(st.groupId);
-          } else {
-            nextStationSet.add(st.id);
-          }
-        }
-        setSelection({
-          pathIds: [],
-          selectedSegmentIndex: null,
-          stationIds: Array.from(nextStationSet),
-          groupIds: Array.from(nextGroupSet),
-          transferFrameIds: [],
-        });
-        return;
-      }
-
-      if (activeTool === 'select') {
-        const nextStationSet = new Set(m.additive ? selection.stationIds : []);
-        const nextGroupSet = new Set(m.additive ? selection.groupIds : []);
-        for (const sid of enclosedIds) {
-          const st = stations[sid];
-          if (!st) continue;
-          if (st.groupId && stationGroups[st.groupId]) {
-            nextGroupSet.add(st.groupId);
-          } else {
-            nextStationSet.add(st.id);
-          }
-        }
-        setSelection({
-          pathIds: [],
-          selectedSegmentIndex: null,
-          stationIds: Array.from(nextStationSet),
-          groupIds: Array.from(nextGroupSet),
-          transferFrameIds: [],
-        });
-        return;
-      }
-      return;
-    }
-
-    // 結束頂點／線段／車站／合併站群／底圖拖曳並寫入單步原子 Undo 歷史
-    if (dragSessionRef.current) {
-      const session = dragSessionRef.current;
-      dragSessionRef.current = null;
-      if (session.kind === 'vertex' || session.kind === 'backdrop-vertex') {
-        if (session.moved || session.alwaysCommit) {
-          pushHistorySnapshot(session.historySnapshot);
-        }
-      } else if (session.moved) {
-        pushHistorySnapshot(session.baseProject);
-      }
-      return;
-    }
-
-    // 結束按住拖曳塗畫拉線／河流帶 → 自動提交
-    if (drawPointerDownRef.current?.active) {
-      const wasDragged = drawPointerDownRef.current.dragged;
-      drawPointerDownRef.current = null;
-      if (wasDragged && draftPoints.length >= 2) {
-        if (activeTool === 'draw-line') {
-          if (drawingCompositeTemplate) {
-            commitCompositeDrawnPath(drawingCompositeTemplate.id, draftPoints);
-            setDraftPoints([]);
-          } else if (activeLineId) {
-            commitDrawnPath(activeLineId, draftPoints);
-            setDraftPoints([]);
-          }
-        } else if (activeTool === 'backdrop') {
-          commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
-          setDraftPoints([]);
-        }
-      }
+    // 若剛點完草稿點放開滑鼠左鍵（進入逐點拉線模式），檢查是否需於冷卻期後啟動邊界捲動
+    if (
+      (activeTool === 'draw-line' || activeTool === 'backdrop') &&
+      draftPointsRef.current.length > 0
+    ) {
+      ensureViewportLoop();
     }
   };
 
   const handlePointerLeave = () => {
+    pointerInsideCanvasRef.current = false;
+    const hasActiveDrag =
+      marqueeRef.current !== null ||
+      dragSessionRef.current !== null ||
+      Boolean(drawPointerDownRef.current?.active);
+
+    if (hasActiveDrag) {
+      ensureViewportLoop();
+      return;
+    }
+
     if (!isPanning) {
       setCursorGrid(null);
       setEraserHover(null);
@@ -1785,6 +2496,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       setStationSnapPreview(null);
       setSpanHover(null);
       setCompositeHover(null);
+      updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
     }
   };
 
@@ -1908,15 +2620,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   const cursorWorld = cursorGrid ? gridToWorld(cursorGrid) : null;
 
-  // 拉線即時預覽點列與道岔交會偵測
+  // 拉線即時預覽點列與道岔交會偵測（手動平移期間暫隱臨時延伸段，保留已落點草稿）
   const draftPreviewPoints = useMemo(() => {
     if (activeTool !== 'draw-line' || draftPoints.length === 0) return [];
-    if (!cursorGrid || drawPointerDownRef.current?.dragged) return draftPoints;
+    if (
+      !cursorGrid ||
+      isPanning ||
+      spacePressed ||
+      drawPointerDownRef.current?.dragged
+    ) {
+      return draftPoints;
+    }
     const lastPt = draftPoints[draftPoints.length - 1];
     if (pointsEqual(lastPt, cursorGrid)) return draftPoints;
     const routed = computeOctilinearRoute(lastPt, cursorGrid, flipBend);
     return [...draftPoints, ...routed.slice(1)];
-  }, [activeTool, draftPoints, cursorGrid, flipBend]);
+  }, [activeTool, draftPoints, cursorGrid, flipBend, isPanning, spacePressed]);
 
   const draftPreviewD = useMemo(() => {
     if (draftPreviewPoints.length < 2) return '';
@@ -1986,10 +2705,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const isClosingPolygon =
       defaultBackdropKind === 'polygon' &&
       draftPoints.length >= 3 &&
+      !isPanning &&
+      !spacePressed &&
       Boolean(cursorGrid && pointsEqual(cursorGrid, draftPoints[0]));
 
     let rawPts = draftPoints;
-    if (cursorGrid && !drawPointerDownRef.current?.dragged && !isClosingPolygon) {
+    if (
+      cursorGrid &&
+      !isPanning &&
+      !spacePressed &&
+      !drawPointerDownRef.current?.dragged &&
+      !isClosingPolygon
+    ) {
       const lastPt = draftPoints[draftPoints.length - 1];
       if (!pointsEqual(lastPt, cursorGrid)) {
         const routed = computeOctilinearRoute(lastPt, cursorGrid, flipBend);
@@ -2038,6 +2765,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     defaultBackdropPreset,
     flipBend,
     settings.backgroundColor,
+    isPanning,
+    spacePressed,
   ]);
 
   const hoveredAttachment = useMemo(() => {
@@ -2198,6 +2927,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       <svg
         id="railpainter-svg"
         className="canvas-svg"
+        onPointerDownCapture={(e) => {
+          recordPointerClient(e.clientX, e.clientY, e.shiftKey, true);
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -3199,6 +3931,32 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         </g>
       </svg>
 
+      {/* 四向邊界自動平移柔和方向光暈提示（僅於自動捲動運作中淡入，不阻擋滑鼠事件） */}
+      <div
+        className={`canvas-autopan-edge is-top ${autoPanEdges.top ? 'is-active' : ''}`}
+        aria-hidden="true"
+      >
+        <ChevronUp size={16} />
+      </div>
+      <div
+        className={`canvas-autopan-edge is-bottom ${autoPanEdges.bottom ? 'is-active' : ''}`}
+        aria-hidden="true"
+      >
+        <ChevronDown size={16} />
+      </div>
+      <div
+        className={`canvas-autopan-edge is-left ${autoPanEdges.left ? 'is-active' : ''}`}
+        aria-hidden="true"
+      >
+        <ChevronLeft size={16} />
+      </div>
+      <div
+        className={`canvas-autopan-edge is-right ${autoPanEdges.right ? 'is-active' : ''}`}
+        aria-hidden="true"
+      >
+        <ChevronRight size={16} />
+      </div>
+
       {/* 左上角精簡 HUD：動態顯示工具提示、放站磁吸、底圖繪製、文字浮水印、合併候選、立體交叉、共線調適或站間刪除區間 */}
       <div
         className={`canvas-floating-pill ${
@@ -3309,8 +4067,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <span>
               {draftPoints.length > 0
                 ? defaultBackdropKind === 'polygon'
-                  ? `已點 ${draftPoints.length} 點 · Tab 翻轉 · 點回起點／右鍵／Enter 閉合`
-                  : `已點 ${draftPoints.length} 點 · Tab 翻轉 · 雙擊／右鍵／Enter 完成`
+                  ? `已點 ${draftPoints.length} 點 · Tab 翻轉 · 靠邊／方向鍵移視角 · 點回起點／右鍵／Enter 閉合`
+                  : `已點 ${draftPoints.length} 點 · Tab 翻轉 · 靠邊／方向鍵移視角 · 雙擊／右鍵／Enter 完成`
                 : defaultBackdropKind === 'polygon'
                   ? '逐點點擊繪製 8 方位海域／綠地／島嶼'
                   : '逐點點擊或按住拖曳繪製 8 方位河流'}
@@ -3322,8 +4080,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 className="pill-action-btn is-sky"
                 onClick={() => {
                   commitBackdropShape(draftPoints, defaultBackdropKind, flipBend);
+                  draftPointsRef.current = [];
                   setDraftPoints([]);
                   drawPointerDownRef.current = null;
+                  updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
                 }}
               >
                 完成 (Enter)
@@ -3335,8 +4095,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                 type="button"
                 className="pill-action-btn"
                 onClick={() => {
+                  draftPointsRef.current = [];
                   setDraftPoints([]);
                   drawPointerDownRef.current = null;
+                  updateAutoPanEdges(EMPTY_AUTOPAN_EDGES);
                 }}
               >
                 取消 (Esc)
@@ -3489,7 +4251,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             </span>
             <span>
               {draftPoints.length > 0
-                ? '· Tab 翻轉 · 雙擊/右鍵/Enter 完成 · Esc 取消'
+                ? '· Tab 翻轉 · 靠邊／方向鍵／空白鍵移視角 · 雙擊/右鍵/Enter 完成'
                 : '· 接於既有共線端點將自動對齊'}
             </span>
             <button
@@ -3504,7 +4266,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         ) : activeTool === 'draw-line' && draftPoints.length > 0 ? (
           <>
             <span>·</span>
-            <span>Tab 翻轉折彎 · 雙擊/右鍵/Enter 完成 · Backspace 退點 · Esc 取消</span>
+            <span>
+              Tab 翻轉 · 靠邊／方向鍵／空白鍵移視角 · 雙擊/右鍵/Enter 完成 · Backspace 退點
+            </span>
           </>
         ) : activeTool === 'draw-line' && hoveredAttachment ? (
           <>
@@ -3525,9 +4289,20 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         ) : null}
       </div>
 
-      {/* 右下角快速參考線開關與原點回正按鈕 */}
+      {/* 右下角快速靠邊捲動、參考線開關與原點回正按鈕 */}
       <div className="canvas-bottom-controls">
         <div className="floating-control-group">
+          <button
+            id="btn-floating-autopan-toggle"
+            type="button"
+            className={`icon-btn ${edgeAutoPanEnabled ? 'is-active' : ''}`}
+            onClick={toggleEdgeAutoPan}
+            title="拉線、繪製底圖、拖曳或框選靠近畫布邊界時自動移動視角（亦支援方向鍵 ↑↓←→ 與空白鍵＋拖曳）"
+            aria-pressed={edgeAutoPanEnabled}
+          >
+            <Move size={14} />
+            <span>{edgeAutoPanEnabled ? '靠邊捲動：開' : '靠邊捲動：關'}</span>
+          </button>
           <button
             id="btn-floating-grid-toggle"
             type="button"
