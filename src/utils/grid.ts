@@ -3,9 +3,9 @@ import type { GridPoint, GridSnapStep, Viewport } from '../types/map';
 /** 1 個邏輯網格對應的 SVG 基礎單位像素 */
 export const GRID_UNIT = 32;
 
-/** 畫布縮放上下限 */
-export const MIN_ZOOM = 0.25;
-export const MAX_ZOOM = 4.0;
+/** 畫布縮放上下限（5% ~ 500%） */
+export const MIN_ZOOM = 0.05;
+export const MAX_ZOOM = 5.0;
 
 /** 限制數值於指定區間 */
 export function clamp(value: number, min: number, max: number): number {

@@ -2612,11 +2612,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     };
   };
 
-  // 計算 SVG Pattern 網格
+  // 計算 SVG Pattern 網格（支援 5% ~ 500% 動態分級隱藏／升階，避免超低倍率過密糊成灰底）
   const minorStepPx = GRID_UNIT * viewport.zoom;
   const majorStepPx = GRID_UNIT * 5 * viewport.zoom;
+  const showMinorGridLines =
+    settings.showGrid && settings.gridStyle === 'lines' && minorStepPx >= 6;
+  const effectiveMajorStepPx =
+    majorStepPx >= 12 ? majorStepPx : majorStepPx * 5;
+  const dotStepPx =
+    minorStepPx >= 8
+      ? minorStepPx
+      : majorStepPx >= 10
+        ? majorStepPx
+        : majorStepPx * 5;
   const showHalfDots =
     settings.showGrid && effectiveSnapStep === 0.5 && minorStepPx >= 14;
+  const originArm = 12 / viewport.zoom;
 
   const cursorWorld = cursorGrid ? gridToWorld(cursorGrid) : null;
 
@@ -2956,15 +2967,15 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
           <pattern
             id="grid-major-lines"
-            width={majorStepPx}
-            height={majorStepPx}
+            width={effectiveMajorStepPx}
+            height={effectiveMajorStepPx}
             patternUnits="userSpaceOnUse"
-            patternTransform={`translate(${viewport.offsetX % majorStepPx} ${
-              viewport.offsetY % majorStepPx
+            patternTransform={`translate(${viewport.offsetX % effectiveMajorStepPx} ${
+              viewport.offsetY % effectiveMajorStepPx
             })`}
           >
             <path
-              d={`M ${majorStepPx} 0 L 0 0 0 ${majorStepPx}`}
+              d={`M ${effectiveMajorStepPx} 0 L 0 0 0 ${effectiveMajorStepPx}`}
               fill="none"
               stroke={canvasPalette.gridMajorLine}
               strokeWidth="1"
@@ -2973,19 +2984,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
           <pattern
             id="grid-dots"
-            width={minorStepPx}
-            height={minorStepPx}
+            width={dotStepPx}
+            height={dotStepPx}
             patternUnits="userSpaceOnUse"
-            patternTransform={`translate(${viewport.offsetX % minorStepPx} ${
-              viewport.offsetY % minorStepPx
+            patternTransform={`translate(${viewport.offsetX % dotStepPx} ${
+              viewport.offsetY % dotStepPx
             })`}
           >
             <circle cx="0" cy="0" r="1.35" fill={canvasPalette.gridDot} />
-            <circle cx={minorStepPx} cy="0" r="1.35" fill={canvasPalette.gridDot} />
-            <circle cx="0" cy={minorStepPx} r="1.35" fill={canvasPalette.gridDot} />
+            <circle cx={dotStepPx} cy="0" r="1.35" fill={canvasPalette.gridDot} />
+            <circle cx="0" cy={dotStepPx} r="1.35" fill={canvasPalette.gridDot} />
             <circle
-              cx={minorStepPx}
-              cy={minorStepPx}
+              cx={dotStepPx}
+              cy={dotStepPx}
               r="1.35"
               fill={canvasPalette.gridDot}
             />
@@ -3027,7 +3038,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         <g id="layer-grid">
           {settings.showGrid && settings.gridStyle === 'lines' && (
             <>
-              <rect width="100%" height="100%" fill="url(#grid-minor-lines)" />
+              {showMinorGridLines && (
+                <rect width="100%" height="100%" fill="url(#grid-minor-lines)" />
+              )}
               <rect width="100%" height="100%" fill="url(#grid-major-lines)" />
             </>
           )}
@@ -3047,18 +3060,18 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           {settings.showGrid && (
             <g id="origin-marker" pointerEvents="none" opacity={0.55}>
               <line
-                x1={-12}
+                x1={-originArm}
                 y1={0}
-                x2={12}
+                x2={originArm}
                 y2={0}
                 stroke={canvasPalette.originMarker}
                 strokeWidth={1.2 / viewport.zoom}
               />
               <line
                 x1={0}
-                y1={-12}
+                y1={-originArm}
                 x2={0}
-                y2={12}
+                y2={originArm}
                 stroke={canvasPalette.originMarker}
                 strokeWidth={1.2 / viewport.zoom}
               />

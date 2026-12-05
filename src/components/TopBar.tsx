@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useEditorStore } from '../store/useEditorStore';
 import type { GridDisplayMode } from '../types/map';
+import { MAX_ZOOM, MIN_ZOOM } from '../utils/grid';
 
 interface TopBarProps {
   onZoomIn: () => void;
@@ -256,7 +257,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           className="icon-btn"
           onClick={onZoomOut}
-          title="縮小畫布"
+          disabled={state.viewport.zoom <= MIN_ZOOM + 1e-4}
+          title="縮小畫布（最低 5%）"
           aria-label="縮小畫布"
         >
           <ZoomOut size={16} />
@@ -269,7 +271,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           className="icon-btn"
           onClick={onZoomIn}
-          title="放大畫布"
+          disabled={state.viewport.zoom >= MAX_ZOOM - 1e-4}
+          title="放大畫布（最高 500%）"
           aria-label="放大畫布"
         >
           <ZoomIn size={16} />
